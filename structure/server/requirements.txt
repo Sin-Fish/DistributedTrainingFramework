@@ -1,0 +1,26 @@
+# Windows window management (optional, for advanced window tracking)
+pywin32>=304; sys_platform == "win32"
+
+# Process management for window info
+psutil>=5.9.0
+
+# Data handling
+dataclasses>=0.6; python_version < "3.7"
+
+# FastAPI server
+fastapi==0.100.0
+uvicorn[standard]==0.22.0
+pydantic==2.8.2
+requests==2.31.0
+
+# ML and data processing
+numpy==1.24.3
+torch==2.0.1
+torchvision==0.15.2
+torchaudio==2.0.2
+sentence-transformers==2.7.0
+scikit-learn==1.3.0
+huggingface-hub>=0.34.0,<1.0
+transformers>=4.20.0
+Pillow==10.0.0
+typing-extensions==4.7.1
