@@ -33,6 +33,3 @@ $font-size-large: 16px;
 $font-weight-primary: 500;
 $font-weight-semibold: 600;
 $font-weight-bold: 700;
-
-// 导出变量供其他模块使用
-@export "variables" as v-*;

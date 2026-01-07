@@ -1,98 +1,106 @@
 <template>
   <div class="client-list-container">
-    <h2>分布式训练节点状态</h2>
+    <!-- 标题栏 -->
+    <div class="list-header">
+      <h2>节点列表</h2>
+      <el-badge :value="clients.length" class="client-count-badge">
+        <el-tag type="info" size="small">客户端</el-tag>
+      </el-badge>
+    </div>
     
     <!-- 服务器状态卡片 -->
-    <el-card class="server-card">
+    <el-card 
+      class="server-card" 
+      :class="{ active: selectedClientId === serverStatus.id }"
+      @click="selectClient(serverStatus.id)"
+      shadow="hover">
       <div class="server-info">
-        <div class="info-left">
-          <h3>{{ serverStatus.name }}</h3>
-          <div class="status-tag">
+        <div class="server-icon">
+          <el-icon :size="24"><Server /></el-icon>
+        </div>
+        <div class="server-content">
+          <div class="server-title">
+            <h3>{{ serverStatus.name }}</h3>
             <el-tag 
               :type="getStatusType(serverStatus.status)" 
-              size="small">
+              size="small"
+              effect="dark">
               {{ getStatusText(serverStatus.status) }}
             </el-tag>
           </div>
-        </div>
-        <div class="info-right">
-          <div class="metrics">
-            <div class="metric-item">
-              <span class="label">Loss:</span>
-              <span class="value">{{ serverStatus.loss.toFixed(4) }}</span>
+          <div class="server-metrics">
+            <div class="metric-badge">
+              <span class="metric-label">Loss</span>
+              <span class="metric-value">{{ serverStatus.loss.toFixed(4) }}</span>
             </div>
-            <div class="metric-item">
-              <span class="label">Accuracy:</span>
-              <span class="value">{{ (serverStatus.accuracy * 100).toFixed(2) }}%</span>
+            <div class="metric-badge">
+              <span class="metric-label">Acc</span>
+              <span class="metric-value">{{ (serverStatus.accuracy * 100).toFixed(1) }}%</span>
             </div>
-            <div class="metric-item">
-              <span class="label">Epoch:</span>
-              <span class="value">{{ serverStatus.epoch }}</span>
-            </div>
-            <div class="metric-item">
-              <span class="label">Rounds:</span>
-              <span class="value">{{ serverStatus.trainingRound }}</span>
-            </div>
-            <div class="metric-item">
-              <span class="label">Clients:</span>
-              <span class="value">{{ serverStatus.clients }}</span>
+            <div class="metric-badge">
+              <span class="metric-label">Clients</span>
+              <span class="metric-value">{{ serverStatus.clients }}</span>
             </div>
           </div>
-          <el-button 
-            type="primary" 
-            @click="goToClientDetail(serverStatus.id)"
-            class="detail-btn">
-            查看详情
-          </el-button>
         </div>
       </div>
     </el-card>
     
     <!-- 客户端列表 -->
-    <el-table 
-      :data="clients" 
-      stripe 
-      style="width: 100%"
-      @row-click="handleRowClick">
-      <el-table-column prop="name" label="客户端名称" width="200"></el-table-column>
-      <el-table-column label="状态" width="120">
-        <template #default="{ row }">
-          <el-tag :type="getStatusType(row.status)">
-            {{ getStatusText(row.status) }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="loss" label="Loss" width="120">
-        <template #default="{ row }">
-          {{ row.loss ? row.loss.toFixed(4) : '-' }}
-        </template>
-      </el-table-column>
-      <el-table-column label="Accuracy" width="120">
-        <template #default="{ row }">
-          {{ row.accuracy ? (row.accuracy * 100).toFixed(2) + '%' : '-' }}
-        </template>
-      </el-table-column>
-      <el-table-column prop="epoch" label="Epoch" width="100"></el-table-column>
-      <el-table-column prop="trainingRound" label="训练轮次" width="100"></el-table-column>
-      <el-table-column prop="dataAmount" label="数据量" width="100"></el-table-column>
-      <el-table-column label="操作" width="150">
-        <template #default="{ row }">
-          <el-button 
-            size="small" 
-            @click.stop="goToClientDetail(row.id)">
-            详情
-          </el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+    <div class="clients-list">
+      <div 
+        v-for="client in clients" 
+        :key="client.id"
+        class="client-item"
+        :class="{ active: selectedClientId === client.id }"
+        @click="selectClient(client.id)">
+        <div class="client-icon">
+          <el-icon :size="20"><Monitor /></el-icon>
+        </div>
+        <div class="client-content">
+          <div class="client-header">
+            <span class="client-name">{{ client.name }}</span>
+            <el-tag 
+              :type="getStatusType(client.status)" 
+              size="small"
+              effect="plain">
+              {{ getStatusText(client.status) }}
+            </el-tag>
+          </div>
+          <div class="client-metrics">
+            <span class="metric-text">
+              Loss: <strong>{{ client.loss ? client.loss.toFixed(4) : '-' }}</strong>
+            </span>
+            <span class="metric-text">
+              Acc: <strong>{{ client.accuracy ? (client.accuracy * 100).toFixed(1) + '%' : '-' }}</strong>
+            </span>
+          </div>
+          <div class="client-footer">
+            <span class="footer-text">Epoch {{ client.epoch }}</span>
+            <span class="footer-text">Round {{ client.trainingRound }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script>
 import { mapState } from 'vuex'
+import { Server, Monitor } from '@element-plus/icons-vue'
 
 export default {
   name: 'ClientList',
+  components: {
+    Server,
+    Monitor
+  },
+  props: {
+    selectedClientId: {
+      type: String,
+      default: null
+    }
+  },
   computed: {
     ...mapState(['serverStatus', 'clients'])
   },
@@ -128,81 +136,212 @@ export default {
           return status
       }
     },
-    goToClientDetail(id) {
-      this.$router.push(`/client/${id}`)
-    },
-    handleRowClick(row) {
-      this.goToClientDetail(row.id)
+    selectClient(clientId) {
+      this.$emit('select-client', clientId)
     }
   }
 }
 </script>
 
 <style lang="scss" scoped>
-@use "@/styles/variables" as vars;
-
 .client-list-container {
-  max-width: 1200px;
-  margin: 0 auto;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background-color: #ffffff;
 
-  h2 {
-    margin-bottom: vars.$base-spacing;
+  .list-header {
+    padding: vars.$double-spacing;
+    border-bottom: 1px solid #e4e7ed;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: linear-gradient(135deg, #f5f7fa 0%, #ffffff 100%);
+
+    h2 {
+      margin: 0;
+      font-size: 1.2rem;
+      font-weight: 600;
+      color: #303133;
+    }
+
+    .client-count-badge {
+      :deep(.el-badge__content) {
+        background-color: #{vars.$primary-color};
+      }
+    }
   }
 
   .server-card {
-    margin-bottom: vars.$base-spacing;
+    margin: vars.$base-spacing;
+    border: 2px solid transparent;
+    transition: all 0.3s ease;
+    cursor: pointer;
+
+    &:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+    }
+
+    &.active {
+      border-color: #{vars.$primary-color};
+      box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.2);
+    }
 
     .server-info {
       display: flex;
-      justify-content: space-between;
-      align-items: center;
+      gap: vars.$base-spacing;
+      align-items: flex-start;
 
-      .info-left {
+      .server-icon {
+        width: 48px;
+        height: 48px;
+        border-radius: 50%;
+        background: linear-gradient(135deg, #{vars.$primary-color} 0%, #66b1ff 100%);
         display: flex;
         align-items: center;
-        gap: calc(vars.$base-spacing * 0.9);
-
-        h3 {
-          margin: 0;
-        }
+        justify-content: center;
+        color: white;
+        flex-shrink: 0;
       }
 
-      .info-right {
-        display: flex;
-        align-items: center;
-        gap: vars.$double-spacing;
+      .server-content {
+        flex: 1;
+        min-width: 0;
 
-        .metrics {
+        .server-title {
           display: flex;
-          gap: vars.$double-spacing;
+          justify-content: space-between;
+          align-items: center;
+          margin-bottom: calc(vars.$base-spacing / 2);
 
-          .metric-item {
-            text-align: center;
-
-            .label {
-              font-size: 12px;
-              color: #909399;
-            }
-
-            .value {
-              display: block;
-              font-weight: bold;
-              font-size: 16px;
-              color: #303133;
-            }
+          h3 {
+            margin: 0;
+            font-size: 1rem;
+            font-weight: 600;
+            color: #303133;
           }
         }
 
-        .detail-btn {
-          margin-left: vars.$base-spacing / 2;
+        .server-metrics {
+          display: flex;
+          gap: calc(vars.$base-spacing / 2);
+          flex-wrap: wrap;
+
+          .metric-badge {
+            display: flex;
+            flex-direction: column;
+            padding: calc(vars.$base-spacing / 4) calc(vars.$base-spacing / 2);
+            background-color: #f5f7fa;
+            border-radius: vars.$border-radius-base;
+            min-width: 60px;
+
+            .metric-label {
+              font-size: 11px;
+              color: #909399;
+              margin-bottom: 2px;
+            }
+
+            .metric-value {
+              font-size: 14px;
+              font-weight: 600;
+              color: #303133;
+            }
+          }
         }
       }
     }
   }
 
-  .el-table {
-    border-radius: vars.$border-radius-base;
-    overflow: hidden;
+  .clients-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0 vars.$base-spacing vars.$base-spacing;
+
+    .client-item {
+      padding: vars.$base-spacing;
+      margin-bottom: calc(vars.$base-spacing / 2);
+      background-color: #ffffff;
+      border: 2px solid #e4e7ed;
+      border-radius: vars.$border-radius-base;
+      cursor: pointer;
+      transition: all 0.3s ease;
+
+      &:hover {
+        border-color: #{vars.$primary-color};
+        box-shadow: 0 2px 8px rgba(64, 158, 255, 0.15);
+        transform: translateX(4px);
+      }
+
+      &.active {
+        border-color: #{vars.$primary-color};
+        background: linear-gradient(90deg, rgba(64, 158, 255, 0.05) 0%, #ffffff 100%);
+        box-shadow: 0 2px 8px rgba(64, 158, 255, 0.2);
+      }
+
+      display: flex;
+      align-items: flex-start;
+
+      .client-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        background-color: #f5f7fa;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #{vars.$primary-color};
+        flex-shrink: 0;
+        margin-right: vars.$base-spacing;
+      }
+
+      .client-content {
+        flex: 1;
+        min-width: 0;
+
+        .client-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          margin-bottom: calc(vars.$base-spacing / 2);
+
+          .client-name {
+            font-weight: 600;
+            color: #303133;
+            font-size: 0.95rem;
+          }
+        }
+
+        .client-metrics {
+          display: flex;
+          gap: vars.$base-spacing;
+          margin-bottom: calc(vars.$base-spacing / 2);
+          font-size: 0.85rem;
+
+          .metric-text {
+            color: #606266;
+
+            strong {
+              color: #303133;
+              font-weight: 600;
+            }
+          }
+        }
+
+        .client-footer {
+          display: flex;
+          gap: vars.$base-spacing;
+          font-size: 0.8rem;
+          color: #909399;
+
+          .footer-text {
+            padding: 2px 8px;
+            background-color: #f5f7fa;
+            border-radius: 4px;
+          }
+        }
+      }
+    }
   }
 }
 </style>

@@ -1,27 +1,46 @@
 <template>
   <div class="client-detail-container">
-    <el-page-header 
-      @back="goBack" 
-      :content="clientInfo ? clientInfo.name : '客户端详情'">
-    </el-page-header>
+    <!-- 空状态 -->
+    <div v-if="!clientId" class="empty-state">
+      <el-empty description="请从左侧选择一个节点查看详情">
+        <el-icon :size="64" style="color: #c0c4cc;"><InfoFilled /></el-icon>
+      </el-empty>
+    </div>
     
-    <el-card class="client-card">
-      <div class="client-header">
-        <div class="status-section">
+    <!-- 客户端详情 -->
+    <div v-else>
+      <div class="detail-header">
+        <div class="header-left">
+          <h2>{{ clientInfo ? clientInfo.name : '客户端详情' }}</h2>
           <el-tag 
-            :type="getStatusType(clientInfo?.status)" 
-            size="large">
-            {{ getStatusText(clientInfo?.status) }}
+            v-if="clientInfo"
+            :type="getStatusType(clientInfo.status)" 
+            size="large"
+            effect="dark">
+            {{ getStatusText(clientInfo.status) }}
           </el-tag>
-        </div>
-        <div class="actions">
-          <el-button type="primary">开始训练</el-button>
-          <el-button>暂停训练</el-button>
-          <el-button>停止训练</el-button>
         </div>
       </div>
       
-      <el-row :gutter="20" class="info-section">
+      <el-card class="client-card" shadow="never">
+        <div class="client-header">
+          <div class="actions">
+            <el-button type="primary">
+              <el-icon><VideoPlay /></el-icon>
+              开始训练
+            </el-button>
+            <el-button>
+              <el-icon><VideoPause /></el-icon>
+              暂停训练
+            </el-button>
+            <el-button>
+              <el-icon><VideoStop /></el-icon>
+              停止训练
+            </el-button>
+          </div>
+        </div>
+        
+        <el-row :gutter="20" class="info-section">
         <el-col :span="6">
           <div class="info-item">
             <div class="label">Loss</div>
@@ -110,18 +129,26 @@
         <el-table-column prop="timestamp" label="时间"></el-table-column>
       </el-table>
     </el-card>
+    </div>
   </div>
 </template>
 
 <script>
 import { mapState } from 'vuex'
+import { InfoFilled, VideoPlay, VideoPause, VideoStop } from '@element-plus/icons-vue'
 
 export default {
   name: 'ClientDetail',
+  components: {
+    InfoFilled,
+    VideoPlay,
+    VideoPause,
+    VideoStop
+  },
   props: {
-    id: {
+    clientId: {
       type: String,
-      required: true
+      default: null
     }
   },
   data() {
@@ -143,16 +170,16 @@ export default {
   computed: {
     ...mapState(['serverStatus', 'clients']),
     clientInfo() {
-      if (this.id === 'server') {
+      if (!this.clientId) {
+        return null;
+      }
+      if (this.clientId === 'server') {
         return this.serverStatus;
       }
-      return this.clients.find(client => client.id === this.id);
+      return this.clients.find(client => client.id === this.clientId);
     }
   },
   methods: {
-    goBack() {
-      this.$router.go(-1);
-    },
     getStatusType(status) {
       switch(status) {
         case 'running':
@@ -189,46 +216,83 @@ export default {
 </script>
 
 <style lang="scss" scoped>
-@use "@/styles/variables" as vars;
-
 .client-detail-container {
-  max-width: 1200px;
-  margin: 0 auto;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+
+  .empty-state {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(135deg, #f5f7fa 0%, #ffffff 100%);
+    border-radius: vars.$border-radius-base;
+  }
+
+  .detail-header {
+    margin-bottom: vars.$double-spacing;
+    padding-bottom: vars.$base-spacing;
+    border-bottom: 2px solid #e4e7ed;
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: vars.$base-spacing;
+
+      h2 {
+        margin: 0;
+        font-size: 1.5rem;
+        font-weight: 600;
+        color: #303133;
+      }
+    }
+  }
 
   .client-card {
-    margin-top: vars.$base-spacing;
     margin-bottom: vars.$base-spacing;
 
     .client-header {
       display: flex;
-      justify-content: space-between;
+      justify-content: flex-end;
       align-items: center;
-      margin-bottom: vars.$base-spacing;
+      margin-bottom: vars.$double-spacing;
+      padding-bottom: vars.$base-spacing;
+      border-bottom: 1px solid #e4e7ed;
 
       .actions {
         display: flex;
-        gap: vars.$half-spacing;
+        gap: vars.$base-spacing;
       }
     }
 
     .info-section {
-      margin-bottom: vars.$base-spacing;
+      margin-bottom: vars.$double-spacing;
 
       .info-item {
-        padding: calc(vars.$base-spacing * 0.9);
+        padding: vars.$base-spacing;
         text-align: center;
-        background-color: #f5f7fa;
+        background: linear-gradient(135deg, #f5f7fa 0%, #ffffff 100%);
         border-radius: vars.$border-radius-base;
+        border: 1px solid #e4e7ed;
+        transition: all 0.3s ease;
+
+        &:hover {
+          transform: translateY(-2px);
+          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+          border-color: #{vars.$primary-color};
+        }
 
         .label {
-          font-size: 14px;
+          font-size: 13px;
           color: #909399;
-          margin-bottom: calc(vars.$base-spacing / 4);
+          margin-bottom: calc(vars.$base-spacing / 2);
+          font-weight: 500;
         }
 
         .value {
-          font-size: 18px;
-          font-weight: bold;
+          font-size: 20px;
+          font-weight: 600;
           color: #303133;
         }
       }
@@ -239,19 +303,33 @@ export default {
     margin-bottom: vars.$base-spacing;
 
     .chart-header {
-      margin-bottom: vars.$base-spacing;
+      margin-bottom: vars.$double-spacing;
+
+      h3 {
+        margin: 0;
+        font-size: 1.2rem;
+        font-weight: 600;
+        color: #303133;
+      }
     }
 
     .chart-container {
       display: flex;
-      gap: vars.$base-spacing;
+      gap: vars.$double-spacing;
 
       .chart-placeholder {
         flex: 1;
-        padding: vars.$double-spacing;
+        padding: vars.$base-spacing;
         text-align: center;
-        background-color: #f5f7fa;
+        background: linear-gradient(135deg, #f5f7fa 0%, #ffffff 100%);
         border-radius: vars.$border-radius-base;
+        border: 1px solid #e4e7ed;
+
+        p {
+          margin: 0 0 vars.$base-spacing 0;
+          font-weight: 600;
+          color: #606266;
+        }
 
         .placeholder-content {
           height: 300px;
@@ -259,9 +337,10 @@ export default {
           align-items: center;
           justify-content: center;
           background-color: white;
-          border: 1px dashed #dcdfe6;
+          border: 2px dashed #dcdfe6;
           border-radius: vars.$border-radius-base;
-          margin-top: vars.$base-spacing;
+          color: #909399;
+          font-size: 14px;
         }
       }
     }
@@ -269,7 +348,14 @@ export default {
 
   .history-section {
     .history-header {
-      margin-bottom: vars.$base-spacing;
+      margin-bottom: vars.$double-spacing;
+
+      h3 {
+        margin: 0;
+        font-size: 1.2rem;
+        font-weight: 600;
+        color: #303133;
+      }
     }
   }
 }
