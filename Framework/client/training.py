@@ -2,143 +2,90 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 import numpy as np
-from typing import Dict, List, Optional, Tuple
-from collections import defaultdict
+from typing import Optional, Tuple, Dict
 
+# 注意：分布式训练将使用实际的模型（如UNet扩散模型），这里暂时保留SimpleLSTM作为占位
+# 实际使用时需要根据 train.py 中的模型定义来替换
 from models import SimpleLSTM
 
 
 class TrainingModule:
-    """训练模块，处理本地模型训练"""
+    """训练模块，处理本地模型训练（分布式训练）"""
     
-    def __init__(self, sequence_length: int = 10, batch_size: int = 32, 
-                 epochs_per_round: int = 3, learning_rate: float = 0.001):
-        self.sequence_length = sequence_length
-        self.batch_size = batch_size
+    def __init__(self, epochs_per_round: int = 3, learning_rate: float = 0.001):
         self.epochs_per_round = epochs_per_round
         self.learning_rate = learning_rate
         
         # 训练状态
         self.is_training = False
         self.current_round = 0
-        self.local_models: Dict[int, SimpleLSTM] = {}
-        self.optimizers: Dict[int, optim.Optimizer] = {}
+        self.local_model: Optional[torch.nn.Module] = None
+        self.optimizer: Optional[optim.Optimizer] = None
+        self.data_size = 0  # 记录训练数据量
     
-    def prepare_training_data(self, prototype_id: int, behavior_embeddings: np.ndarray, 
-                           prototype_mapping: Dict[int, List[int]]) -> Tuple[torch.Tensor, torch.Tensor]:
-        """为指定原型准备训练数据"""
-        if prototype_id not in prototype_mapping or len(prototype_mapping[prototype_id]) < self.sequence_length + 1:
-            return None, None
+    def train_local_model(self, model: torch.nn.Module, train_loader: torch.utils.data.DataLoader, 
+                         device: Optional[torch.device] = None) -> int:
+        """
+        训练本地模型（分布式训练）
         
-        # 获取该原型的所有数据索引
-        indices = prototype_mapping[prototype_id]
+        Args:
+            model: 要训练的模型
+            train_loader: 训练数据加载器
+            device: 训练设备（CPU/GPU）
         
-        # 获取对应的嵌入向量
-        embeddings = behavior_embeddings[indices]
+        Returns:
+            data_size: 训练数据量
+        """
+        if device is None:
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         
-        # 构建序列
-        sequences = []
-        targets = []
+        self.local_model = model
+        self.local_model.to(device)
+        self.local_model.train()
         
-        for i in range(len(embeddings) - self.sequence_length):
-            seq = embeddings[i:i + self.sequence_length]
-            target = embeddings[i + self.sequence_length]
+        # 创建优化器
+        self.optimizer = torch.optim.Adam(self.local_model.parameters(), lr=self.learning_rate)
+        
+        print(f"[CLIENT] 开始本地训练，设备: {device}")
+        
+        # 计算数据量
+        self.data_size = len(train_loader.dataset)
+        print(f"[CLIENT] 训练数据量: {self.data_size}")
+        
+        # 训练循环
+        for epoch in range(self.epochs_per_round):
+            total_loss = 0
+            batch_count = 0
             
-            sequences.append(seq)
-            targets.append(target)
-        
-        if len(sequences) == 0:
-            return None, None
-        
-        X = torch.tensor(np.array(sequences), dtype=torch.float32)
-        y = torch.tensor(np.array(targets), dtype=torch.float32)
-        
-        return X, y
-    
-    def train_local_models(self, behavior_embeddings: np.ndarray, prototype_mapping: Dict[int, List[int]]):
-        """为每个原型训练本地模型"""
-        print(f"[CLIENT] 开始本地训练...")
-        
-        # 获取嵌入维度
-        embedding_dim = behavior_embeddings.shape[1] if len(behavior_embeddings.shape) > 1 else behavior_embeddings.shape[0]
-        print(f"[CLIENT] 嵌入维度: {embedding_dim}")
-        
-        # 获取原型数量
-        num_prototypes = len(prototype_mapping)
-        print(f"[CLIENT] 将为 {num_prototypes} 个原型训练模型")
-        
-        if num_prototypes == 0:
-            print("[CLIENT] 没有原型需要训练")
-            return {}
-        
-        local_models = {}
-        
-        for prototype_id in prototype_mapping:
-            print(f"[CLIENT] 正在训练原型 {prototype_id} 的模型...")
-            
-            # 获取属于当前原型的行为索引
-            prototype_indices = prototype_mapping[prototype_id]
-            
-            if len(prototype_indices) == 0:
-                print(f"[CLIENT] 原型 {prototype_id} 没有分配的行为数据，跳过训练")
-                continue
-            
-            # 获取当前原型的行为数据
-            prototype_behaviors = behavior_embeddings[prototype_indices]
-            
-            if len(prototype_behaviors) == 0:
-                print(f"[CLIENT] 原型 {prototype_id} 行为数据为空，跳过训练")
-                continue
-            
-            # 使用LSTM模型
-            model = SimpleLSTM(input_size=embedding_dim, hidden_size=100, output_size=embedding_dim)
-            optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
-            criterion = torch.nn.MSELoss()
-            
-            # 准备训练数据
-            # 将行为序列转换为输入-目标对 (x, y) 其中 y 是 x 的下一项
-            if len(prototype_behaviors) < 2:
-                print(f"[CLIENT] 原型 {prototype_id} 行为数据太少，无法训练")
-                continue
-            
-            # 转换为tensor
-            data_tensor = torch.FloatTensor(prototype_behaviors)
-            
-            # 创建序列数据
-            seq_length = min(10, len(data_tensor) - 1)  # 确保序列长度不会超过数据长度
-            sequences = []
-            for i in range(len(data_tensor) - seq_length):
-                seq = data_tensor[i:i+seq_length]
-                target = data_tensor[i+seq_length]
-                sequences.append((seq, target))
-            
-            if not sequences:
-                print(f"[CLIENT] 原型 {prototype_id} 无法创建训练序列")
-                continue
-            
-            # 训练模型
-            model.train()
-            for epoch in range(self.epochs_per_round):
-                total_loss = 0
-                for x_batch, y_batch in sequences:
-                    # 增加批次维度
-                    x_batch = x_batch.unsqueeze(0)  # (1, seq_len, embedding_dim)
-                    y_batch = y_batch.unsqueeze(0)  # (1, embedding_dim)
-                    
-                    optimizer.zero_grad()
-                    outputs = model(x_batch)
-                    loss = criterion(outputs, y_batch)
-                    loss.backward()
-                    optimizer.step()
-                    
-                    total_loss += loss.item()
+            for batch_idx, batch in enumerate(train_loader):
+                # 根据实际的数据格式处理batch
+                # 这里需要根据train.py中的实际训练循环来适配
+                self.optimizer.zero_grad()
                 
-                if epoch % 5 == 0:  # 每5轮打印一次
-                    print(f"[CLIENT] 原型 {prototype_id} - 轮次 {epoch}, 平均损失: {total_loss/len(sequences):.6f}")
+                # TODO: 根据实际模型类型和损失函数进行前向传播和反向传播
+                # 示例：
+                # if isinstance(batch, (list, tuple)):
+                #     inputs, targets = batch
+                # else:
+                #     inputs = batch
+                # 
+                # inputs = inputs.to(device)
+                # outputs = self.local_model(inputs)
+                # loss = criterion(outputs, targets)
+                # loss.backward()
+                # self.optimizer.step()
+                # 
+                # total_loss += loss.item()
+                # batch_count += 1
+                pass
             
-            # 保存模型
-            local_models[prototype_id] = model
-            print(f"[CLIENT] 原型 {prototype_id} 模型训练完成")
+            if batch_count > 0:
+                avg_loss = total_loss / batch_count
+                print(f"[CLIENT] Epoch {epoch+1}/{self.epochs_per_round}, 平均损失: {avg_loss:.6f}")
         
         print("[CLIENT] 本地训练完成")
-        return local_models
+        return self.data_size
+    
+    def get_trained_model(self) -> Optional[torch.nn.Module]:
+        """获取训练好的模型"""
+        return self.local_model

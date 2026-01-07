@@ -7,7 +7,6 @@ class ClientRegister(BaseModel):
     """客户端报到请求模型"""
     client_id: str
     data_fingerprint: str  # 数据哈希指纹
-    embedding_version: str = "all-MiniLM-L6-v2"
     sample_count: int = Field(ge=1, le=1000000)  # 数据样本量
 
 
@@ -28,7 +27,6 @@ class DataSubmission(BaseModel):
 class ModelUpdate(BaseModel):
     """模型更新提交模型"""
     client_id: str
-    prototype_id: int  # 原型ID
     model_state_dict: Dict[str, Any]  # 模型参数
-    data_size: int  # 用于该原型训练的数据量
+    data_size: int  # 用于训练的数据量
     metadata: Dict[str, Any] = {}  # 训练元数据

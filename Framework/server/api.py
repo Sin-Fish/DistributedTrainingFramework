@@ -14,13 +14,13 @@ import requests
 from starlette.responses import FileResponse
 
 from models import ClientRegister, ClientStatus, DataSubmission, ModelUpdate
-from core import FederatedServerCore
+from core import DistributedServerCore
 
 
-class FederatedServerAPI:
+class DistributedServerAPI:
     def __init__(self):
         self.app = FastAPI(title="分布式训练服务器", version="1.0")
-        self.core = FederatedServerCore()
+        self.core = DistributedServerCore()
         
         # 添加启动和关闭事件处理器
         @self.app.on_event("startup")
@@ -178,40 +178,13 @@ class FederatedServerAPI:
             """接收模型更新"""
             return await self.core.handle_model_update(update)
         
-        @self.app.post("/api/client/prototypes")
-        async def receive_client_prototypes(client_id: str = Query(..., description="客户端ID"), prototypes: List[List[float]] = None):
-            """接收客户端发回的聚类中心"""
-            if prototypes is None:
-                raise HTTPException(status_code=400, detail="聚类中心数据不能为空")
-            return await self.core.receive_client_prototypes(client_id, prototypes)
-        
-        @self.app.get("/api/system/prototypes")
-        async def get_prototypes():
-            """获取当前全局原型"""
-            if self.core.global_prototypes is None:
-                raise HTTPException(status_code=404, detail="原型尚未生成")
-            return {
-                "prototypes": self.core.global_prototypes.tolist(),
-                "labels": self.core.prototype_labels,
-                "count": len(self.core.prototype_labels)
-            }
-        
         @self.app.get("/api/system/clients")
         async def get_clients():
             """获取所有客户端状态"""
             return self.core.client_registry
         
-        @self.app.post("/api/federated/aggregate")
+        @self.app.post("/api/training/aggregate")
         async def aggregate_models():
             """手动触发模型聚合"""
-            return await self.core.perform_federated_averaging()
+            return await self.core.perform_distributed_aggregation()
         
-        @self.app.get("/api/system/model_info")
-        async def get_model_info():
-            """获取嵌入模型信息"""
-            return await self.core.get_model_info()
-        
-        @self.app.get("/api/model/download")
-        async def download_model():
-            """下载嵌入模型文件"""
-            return await self.core.download_model()

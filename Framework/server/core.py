@@ -23,7 +23,7 @@ from ml_models import SimpleLSTM
 from models import ModelUpdate, ClientStatus
 
 
-class FederatedServerCore:
+class DistributedServerCore:
     def __init__(self):
         # 状态管理
         self.client_registry: Dict[str, Dict] = {}  # 客户端注册表
@@ -152,7 +152,7 @@ class FederatedServerCore:
         # 如果没有活动的客户端且收到更新，开始聚合
         if len(active_clients) == 0 and len(self.model_updates) > 0:
             print(f"[SERVER] 所有客户端都已完成或离线，开始聚合，收到 {len(self.model_updates)} 个模型更新")
-            await self.perform_federated_averaging()
+            await self.perform_distributed_aggregation()
         elif len(active_clients) > 0:
             print(f"[SERVER] 尚有 {len(active_clients)} 个活跃客户端，继续等待...")
     
@@ -174,19 +174,13 @@ class FederatedServerCore:
     
     
     async def initiate_training(self):
-        """启动联邦训练"""
+        """启动分布式训练"""
         if len(self.training_queue) == 0:
             raise HTTPException(status_code=400, detail="训练队列为空")
         
-        print(f"[SERVER] 启动联邦训练，参与客户端: {len(self.training_queue)}")
+        print(f"[SERVER] 启动分布式训练，参与客户端: {len(self.training_queue)}")
         
-        # 首先使用客户端发回的聚类中心进行第二次聚类，生成全局原型
-        await self.aggregate_client_prototypes()
-        
-        if self.global_prototypes is None:
-            raise HTTPException(status_code=400, detail="请先生成全局原型")
-        
-        # 然后检查所有客户端的就位状态
+        # 检查所有客户端的就位状态
         ready_clients = await self.check_client_readiness()
         
         if len(ready_clients) == 0:
@@ -316,7 +310,7 @@ class FederatedServerCore:
         return {"status": "received", "update_id": client_id}
     
     
-    async def perform_federated_averaging(self):
+    async def perform_distributed_aggregation(self):
         """执行分布式训练的模型聚合（加权平均）"""
         print("[SERVER] 执行模型聚合...")
         
@@ -377,17 +371,10 @@ class FederatedServerCore:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"{models_dir}/aggregated_models_{timestamp}.pkl"
         
-        # 准备保存的数据
-        models_state_dict = {}
-        for proto_id, model in self.global_models.items():
-            models_state_dict[proto_id] = model.state_dict()
-        
+        # 准备保存的数据（分布式训练只需要保存全局模型）
         save_data = {
-            "models": models_state_dict,
-            "prototypes": self.global_prototypes.tolist() if self.global_prototypes is not None else None,
-            "prototype_labels": self.prototype_labels,
-            "timestamp": timestamp,
-            "n_prototypes": self.n_prototypes
+            "model": self.global_model.state_dict() if self.global_model is not None else None,
+            "timestamp": timestamp
         }
         
         with open(filename, 'wb') as f:
@@ -455,9 +442,9 @@ class FederatedServerCore:
     async def get_model_info(self):
         """获取模型信息"""
         return {
-            "prototypes_count": len(self.prototype_labels) if self.prototype_labels else 0,
             "client_count": len(self.client_registry),
-            "training_queue_size": len(self.training_queue)
+            "training_queue_size": len(self.training_queue),
+            "global_model_available": self.global_model is not None
         }
     
     async def start(self):
@@ -513,13 +500,7 @@ class FederatedServerCore:
                                 if client_id in self.client_registry:
                                     del self.client_registry[client_id]
                                 
-                                # 从其他跟踪集合中移除
-                                if client_id in self.client_finished_prototypes:
-                                    del self.client_finished_prototypes[client_id]
-                                if client_id in self.client_expected_prototypes_count:
-                                    del self.client_expected_prototypes_count[client_id]
-                                if client_id in self.client_prototypes:
-                                    del self.client_prototypes[client_id]
+                                # 从其他跟踪集合中移除（已删除原型相关集合）
                                 
                                 # 重置超时计数
                                 if client_id in self.client_timeout_counts:

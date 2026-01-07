@@ -20,8 +20,8 @@ from models import SimpleLSTM
 
 
 # ==================== 客户端核心类 ====================
-class FederatedClient:
-    """联邦学习客户端"""
+class DistributedClient:
+    """分布式训练客户端"""
     
     def __init__(self, 
                  server_url: str = None,  # 从环境变量或参数获取，而不是默认值
@@ -82,7 +82,7 @@ class FederatedClient:
         return self.data_processor.get_high_frequency_actions(top_k)
     
     
-    # ==================== 联邦通信接口 ====================
+    # ==================== 分布式训练通信接口 ====================
     def register_to_server(self) -> bool:
         """向服务器报到"""
         return self.communication.register_to_server()
@@ -97,8 +97,17 @@ class FederatedClient:
     
     def submit_model_updates(self):
         """提交模型更新到服务器"""
-        local_models = self.training.local_models
-        self.communication.submit_model_updates(local_models, self.training.current_round, self.training.epochs_per_round)
+        local_model = self.training.local_model
+        if local_model is None:
+            print("[CLIENT] 没有训练好的模型可提交")
+            return False
+        data_size = self.training.data_size
+        return self.communication.submit_model_updates(
+            local_model, 
+            self.training.current_round, 
+            self.training.epochs_per_round,
+            data_size
+        )
 
     def start_heartbeat(self, interval: int = 30):
         """启动心跳线程"""
@@ -110,7 +119,7 @@ class FederatedClient:
     def run_full_pipeline(self, data_path: Optional[str] = None):
         """运行完整的客户端流程"""
         print("\n" + "="*60)
-        print("开始运行联邦学习客户端完整流程")
+        print("开始运行分布式训练客户端完整流程")
         print("="*60)
         
         # 1. 加载数据
@@ -147,12 +156,15 @@ class FederatedClient:
         print("[CLIENT] 开始本地训练...")
         # 更新状态为训练中
         self.communication.send_status_update("training", 0.0)
-        local_models = self.training.train_local_models(
-            self.data_processor.behavior_embeddings, 
-            {}  # 不再需要原型映射
-        )
-        # 保存训练好的模型到训练模块
-        self.training.local_models = local_models
+        
+        # TODO: 根据train.py中的实际训练代码来初始化模型和数据加载器
+        # 这里需要根据实际的扩散模型训练逻辑来替换
+        # 示例：
+        # model = UNet(...)  # 从train.py导入
+        # train_loader = create_dataloader(...)  # 根据train.py中的数据加载方式
+        # data_size = self.training.train_local_model(model, train_loader)
+        
+        print("[CLIENT] 训练模块已准备好，等待实际训练实现")
         
         # 8. 提交模型更新
         self.submit_model_updates()
@@ -181,10 +193,6 @@ def main():
                        choices=["low", "medium", "high"], help="隐私保护级别")
     parser.add_argument("--simulate", action="store_true", help="使用模拟数据")
     parser.add_argument("--register-only", action="store_true", help="仅注册不训练")
-    parser.add_argument("--n-state-prototypes", type=int, default=5,
-                       help="状态原型数量")
-    parser.add_argument("--n-action-prototypes", type=int, default=10,
-                       help="动作原型数量")
     
     args = parser.parse_args()
     
@@ -214,13 +222,11 @@ def main():
                     print(f"[CLIENT] 找到数据文件: {data_path}")
                     break
     
-    client = FederatedClient(
+    client = DistributedClient(
         server_url=server_url,
         client_id=args.client_id,
         data_path=data_path,
         privacy_level=args.privacy_level,
-        n_state_prototypes=args.n_state_prototypes,
-        n_action_prototypes=args.n_action_prototypes
     )
     
     # 使用模拟数据（如果指定）

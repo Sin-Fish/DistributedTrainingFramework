@@ -1,11 +1,11 @@
 import asyncio
 import argparse
-from api import FederatedServerAPI
+from api import DistributedServerAPI
 
 # ==================== 启动服务器 ====================
 def start_server(host="0.0.0.0", port=8000):
     """启动分布式训练服务器"""
-    server = FederatedServerAPI()
+    server = DistributedServerAPI()
     
     print(f"""
     ╔══════════════════════════════════════╗
