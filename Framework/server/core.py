@@ -1,22 +1,16 @@
 import os
-# 设置环境变量以禁用tokenizers并行处理警告
-os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-
 import asyncio
 import json
 import hashlib
 import time
 import pickle
-import os
-import zipfile
-import tempfile
 from datetime import datetime
 from typing import Dict, List, Optional, Any
 from collections import defaultdict, deque
 
 import numpy as np
 from fastapi import HTTPException, status
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse
 
 # 机器学习相关导入（延迟导入）
 from ml_models import SimpleLSTM
@@ -382,63 +376,6 @@ class DistributedServerCore:
         
         print(f"[SERVER] 聚合模型已保存到: {filename}")
     
-    async def test_aggregated_models(self):
-        """使用测试数据测试聚合后的模型"""
-        print("[SERVER] 开始测试聚合模型...")
-        
-        # 查找最新的测试数据文件
-        test_data_dir = "./test_data"
-        if not os.path.exists(test_data_dir):
-            print(f"[SERVER] 测试数据目录不存在: {test_data_dir}")
-            return
-        
-        # 获取所有jsonl格式的测试数据文件
-        test_files = [f for f in os.listdir(test_data_dir) if f.endswith('.jsonl')]
-        if not test_files:
-            print(f"[SERVER] 在 {test_data_dir} 中未找到测试数据文件")
-            return
-        
-        # 选择最新的测试数据文件
-        latest_test_file = max(
-            [os.path.join(test_data_dir, f) for f in test_files],
-            key=os.path.getctime
-        )
-        
-        # 查找最新保存的聚合模型文件
-        aggregated_models_dir = "./aggregated_models"
-        if not os.path.exists(aggregated_models_dir):
-            print(f"[SERVER] 聚合模型目录不存在: {aggregated_models_dir}")
-            return
-        
-        model_files = [f for f in os.listdir(aggregated_models_dir) if f.endswith('.pkl')]
-        if not model_files:
-            print(f"[SERVER] 在 {aggregated_models_dir} 中未找到聚合模型文件")
-            return
-        
-        # 选择最新的模型文件
-        latest_model_file = max(
-            [os.path.join(aggregated_models_dir, f) for f in model_files],
-            key=os.path.getctime
-        )
-        
-        print(f"[SERVER] 使用测试数据: {latest_test_file}")
-        print(f"[SERVER] 使用聚合模型: {latest_model_file}")
-        
-        # 导入测试模块并运行测试
-        try:
-            from test_model import test_aggregated_model
-            loop = asyncio.get_event_loop()
-            # 在线程池中运行测试，避免阻塞服务器
-            await loop.run_in_executor(None, test_aggregated_model, latest_test_file, latest_model_file)
-            
-            print("[SERVER] 模型测试完成")
-        except ImportError:
-            print("[SERVER] 无法导入测试模块 test_model.py")
-        except Exception as e:
-            print(f"[SERVER] 模型测试过程中出现错误: {e}")
-            import traceback
-            traceback.print_exc()
-    
     async def get_model_info(self):
         """获取模型信息"""
         return {
@@ -540,29 +477,3 @@ class DistributedServerCore:
             except Exception as e:
                 print(f"[SERVER] 状态监控出错: {e}")
                 await asyncio.sleep(self.status_check_interval)
-    
-    async def download_model(self):
-        """下载嵌入模型"""
-        model_name = "all-MiniLM-L6-v2"  # 硬编码模型名称
-        model_dir = f"./models/{model_name}"
-        
-        if not os.path.exists(model_dir):
-            raise HTTPException(status_code=404, detail="模型文件不存在")
-        
-        # 创建临时ZIP文件
-        temp_dir = tempfile.mkdtemp()
-        zip_path = os.path.join(temp_dir, f"{model_name}.zip")
-        
-        # 压缩模型目录
-        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-            for root, dirs, files in os.walk(model_dir):
-                for file in files:
-                    file_path = os.path.join(root, file)
-                    arc_path = os.path.relpath(file_path, model_dir)
-                    zipf.write(file_path, arc_path)
-        
-        return FileResponse(
-            zip_path,
-            media_type='application/zip',
-            headers={"Content-Disposition": f"attachment; filename={model_name}.zip"}
-        )

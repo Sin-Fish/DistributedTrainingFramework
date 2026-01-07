@@ -3,15 +3,12 @@ import os
 import json
 import asyncio
 import hashlib
-import zipfile
-import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 import numpy as np
 import requests
-from starlette.responses import FileResponse
 
 from models import ClientRegister, ClientStatus, DataSubmission, ModelUpdate
 from core import DistributedServerCore

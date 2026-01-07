@@ -182,7 +182,7 @@ def main():
     """主函数，处理命令行参数"""
     import argparse
     
-    parser = argparse.ArgumentParser(description="联邦学习客户端")
+    parser = argparse.ArgumentParser(description="分布式训练客户端")
     parser.add_argument("--server", dest="server_url", type=str, default=None,
                        help="服务器URL，默认从环境变量获取")
     parser.add_argument("--client-id", dest="client_id", type=str, default=None,
