@@ -268,12 +268,40 @@ class DistributedServerCore:
         if self.plugin_manager is None:
             self.plugin_manager = ServerPluginManager(self.config)
         
+        # 计算数据分片：根据客户端数量均分数据集
+        dataset_config = ConfigLoader.get_dataset_config(self.config)
+        dataset_type = dataset_config.get("type")
+        
+        # 获取数据集总大小
+        dataset_size = self._get_dataset_size(dataset_type, dataset_config.get("config", {}))
+        
+        # 计算每个客户端的数据分片
+        num_clients = len(ready_clients)
+        data_shards = self._calculate_data_shards(dataset_size, num_clients)
+        
+        print(f"[SERVER] 数据集总大小: {dataset_size}, 客户端数量: {num_clients}")
+        for i, (client_id, shard) in enumerate(zip(ready_clients, data_shards)):
+            print(f"[SERVER] 客户端 {client_id}: 数据索引 {shard['start']}-{shard['end']} (共 {shard['size']} 个样本)")
+        
+        # 为每个客户端分配数据分片
+        client_data_shards = {}
+        for client_id, shard in zip(ready_clients, data_shards):
+            client_data_shards[client_id] = {
+                "indices": list(range(shard["start"], shard["end"])),
+                "size": shard["size"]
+            }
+        
+        # 更新训练信息，包含数据分片
+        training_info["data_shards"] = client_data_shards
+        
         # 更新客户端状态
         for client_id in ready_clients:
             if client_id in self.client_registry:
                 self.client_registry[client_id]["status"] = "training"
                 self.client_registry[client_id]["progress"] = 0.0
                 self.client_registry[client_id]["training_round"] += 1
+                # 存储数据分片信息
+                self.client_registry[client_id]["data_shard"] = client_data_shards[client_id]
         
         # 主动向所有就位的客户端发送训练开始指令
         await self.notify_clients_training_start(training_info)
@@ -415,6 +443,75 @@ class DistributedServerCore:
             import traceback
             traceback.print_exc()
             return {"status": "error", "message": str(e)}
+    
+    def _get_dataset_size(self, dataset_type: str, dataset_config: Dict[str, Any]) -> int:
+        """
+        获取数据集总大小
+        
+        Args:
+            dataset_type: 数据集类型（如 "mnist"）
+            dataset_config: 数据集配置
+            
+        Returns:
+            数据集大小
+        """
+        if self.plugin_manager is None:
+            # 如果插件管理器未初始化，创建一个临时实例来获取数据集大小
+            if self.config is None:
+                self.config = self._get_default_config()
+            temp_manager = ServerPluginManager(self.config)
+        else:
+            temp_manager = self.plugin_manager
+        
+        try:
+            # 获取数据集插件并创建临时数据加载器以获取大小
+            dataset_class = temp_manager.registry.get_dataset(dataset_type)
+            if dataset_class:
+                dataset_instance = dataset_class()
+                # 创建临时数据加载器（不使用分片）
+                temp_dataloader = dataset_instance.create_dataloader(dataset_config)
+                return len(temp_dataloader.dataset)
+        except Exception as e:
+            print(f"[SERVER] 警告: 无法获取数据集大小: {e}")
+        
+        # 默认值（根据数据集类型）
+        default_sizes = {
+            "mnist": 60000,
+            "cifar10": 50000,
+            "anime": 10000  # 示例值
+        }
+        return default_sizes.get(dataset_type, 10000)
+    
+    def _calculate_data_shards(self, dataset_size: int, num_clients: int) -> List[Dict[str, int]]:
+        """
+        计算数据分片，将数据集均分给多个客户端
+        
+        Args:
+            dataset_size: 数据集总大小
+            num_clients: 客户端数量
+            
+        Returns:
+            数据分片列表，每个元素包含 start, end, size
+        """
+        shards = []
+        samples_per_client = dataset_size // num_clients
+        remainder = dataset_size % num_clients
+        
+        start = 0
+        for i in range(num_clients):
+            # 前 remainder 个客户端多分配一个样本
+            size = samples_per_client + (1 if i < remainder else 0)
+            end = start + size
+            
+            shards.append({
+                "start": start,
+                "end": end,
+                "size": size
+            })
+            
+            start = end
+        
+        return shards
     
     def _get_default_config(self) -> Dict:
         """获取默认配置"""

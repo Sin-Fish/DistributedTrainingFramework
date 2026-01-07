@@ -4,7 +4,7 @@
 """
 import torch
 import torch.nn as nn
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from torch.utils.data import DataLoader
 
 import sys
@@ -74,10 +74,13 @@ class ClientPluginManager:
         print(f"[PLUGIN_MANAGER] 已创建模型: {model_type}")
         return self.model
     
-    def create_dataloader(self) -> DataLoader:
+    def create_dataloader(self, indices: Optional[List[int]] = None) -> DataLoader:
         """
         创建数据加载器
         
+        Args:
+            indices: 可选的数据索引列表，用于数据分片
+            
         Returns:
             数据加载器
         """
@@ -92,11 +95,14 @@ class ClientPluginManager:
         # 创建数据集插件实例
         self.dataset_instance = dataset_class()
         
-        # 创建数据加载器
+        # 创建数据加载器（如果提供了索引，使用数据分片）
         dataset_config_dict = dataset_config.get("config", {})
-        self.dataloader = self.dataset_instance.create_dataloader(dataset_config_dict)
+        self.dataloader = self.dataset_instance.create_dataloader(dataset_config_dict, indices=indices)
         
-        print(f"[PLUGIN_MANAGER] 已创建数据加载器: {dataset_type}")
+        if indices:
+            print(f"[PLUGIN_MANAGER] 已创建数据加载器: {dataset_type} (使用数据分片: {len(indices)} 个样本)")
+        else:
+            print(f"[PLUGIN_MANAGER] 已创建数据加载器: {dataset_type}")
         return self.dataloader
     
     def get_data_info(self) -> Dict[str, Any]:

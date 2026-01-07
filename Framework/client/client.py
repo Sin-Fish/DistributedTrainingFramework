@@ -280,9 +280,19 @@ class DistributedClient:
         print("[CLIENT] 开始本地训练...")
         self.communication.send_status_update("training", 0.0)
         
+        # 从训练信息中提取数据分片
+        data_shards = training_info.get("data_shards", {})
+        client_data_shard = data_shards.get(self.client_id, {})
+        data_indices = client_data_shard.get("indices")
+        
+        if data_indices:
+            print(f"[CLIENT] 使用服务器分配的数据分片: {len(data_indices)} 个样本")
+        else:
+            print(f"[CLIENT] 警告: 未收到数据分片信息，使用完整数据集")
+        
         # 使用插件系统创建模型和数据加载器
         model = self.plugin_manager.create_model()
-        train_loader = self.plugin_manager.create_dataloader()
+        train_loader = self.plugin_manager.create_dataloader(indices=data_indices)
         
         # 设置训练环境
         self.training.setup_training(model, train_loader, self.config)
