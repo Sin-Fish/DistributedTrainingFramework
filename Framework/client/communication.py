@@ -9,7 +9,7 @@ from datetime import datetime
 import threading
 import time
 from collections import defaultdict
-from data_processor import DataProcessor
+from .data_processor import DataProcessor
 
 
 class CommunicationModule:

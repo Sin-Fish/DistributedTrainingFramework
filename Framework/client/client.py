@@ -13,12 +13,10 @@ import socket
 import numpy as np
 import requests
 
-from data_processor import DataProcessor
-from communication import CommunicationModule
-from training import TrainingModule
-from plugin_manager import ClientPluginManager
-import sys
-import os
+from .data_processor import DataProcessor
+from .communication import CommunicationModule
+from .training import TrainingModule
+from .plugin_manager import ClientPluginManager
 
 # 添加Framework目录到路径，以便导入插件
 framework_dir = os.path.join(os.path.dirname(__file__), '..')
