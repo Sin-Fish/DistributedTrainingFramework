@@ -13,8 +13,13 @@ from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse
 
 # 机器学习相关导入（延迟导入）
-from ml_models import SimpleLSTM
 from models import ModelUpdate, ClientStatus
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+from Framework.common.plugin_loader import get_plugin_loader
+from Framework.common.config_loader import ConfigLoader
+from Framework.server.plugin_manager import ServerPluginManager
 
 
 class DistributedServerCore:
@@ -27,6 +32,11 @@ class DistributedServerCore:
         # 分布式训练状态
         self.global_model = None  # 全局模型（分布式训练中通常只有一个模型）
         self.model_updates: List[Dict] = []  # 模型更新池（存储所有客户端的更新）
+        
+        # 插件系统
+        get_plugin_loader()  # 加载所有插件
+        self.plugin_manager: Optional[ServerPluginManager] = None
+        self.config: Optional[Dict] = None
         
         # 训练状态跟踪
         self.training_start_events: Dict[str, asyncio.Event] = {}  # 用于跟踪客户端训练开始事件
@@ -186,16 +196,24 @@ class DistributedServerCore:
         # 重置模型更新池
         self.model_updates.clear()
         
-        # 准备训练指令
+        # 准备训练指令（包含模型和训练配置）
+        # 如果服务器有配置，发送配置信息；否则发送模型类型
+        if self.config is None:
+            self.config = self._get_default_config()
+        
+        model_config = ConfigLoader.get_model_config(self.config)
+        training_config = ConfigLoader.get_training_config(self.config)
+        
         training_info = {
-            "model_arch": "UNet",  # 扩散模型使用UNet
-            "model_config": {
-                "channels": 1,  # MNIST是灰度图
-                "dim": 64,
-                "dim_mults": [1, 2, 4, 8]
-            },
+            "model_type": model_config.get("type", "unet"),
+            "model_config": model_config.get("config", {}),
+            "training_config": training_config.get("config", {}),
             "clients": ready_clients
         }
+        
+        # 初始化插件管理器（如果还未初始化）
+        if self.plugin_manager is None:
+            self.plugin_manager = ServerPluginManager(self.config)
         
         # 更新客户端状态
         for client_id in ready_clients:
@@ -312,44 +330,51 @@ class DistributedServerCore:
             print("[SERVER] 没有模型更新可用于聚合")
             return {"status": "no_updates"}
         
-        # 获取第一个更新的模型状态作为基准
-        base_state = self.model_updates[0]["model_state_dict"]
+        # 使用插件管理器进行模型聚合
+        if self.plugin_manager is None:
+            # 如果还未初始化，从训练信息中获取配置或使用默认配置
+            if self.config is None:
+                self.config = self._get_default_config()
+            self.plugin_manager = ServerPluginManager(self.config)
         
-        # 创建平均状态字典
-        avg_state = {}
-        for key in base_state:
-            # 计算加权平均
-            weighted_sum = None
-            total_weight = 0
+        # 执行聚合
+        try:
+            aggregated_state = self.plugin_manager.aggregate_models(self.model_updates, self.config)
             
-            for update in self.model_updates:
-                weight = update["data_size"]  # 使用数据量作为权重
-                value = np.array(update["model_state_dict"][key])
-                
-                if weighted_sum is None:
-                    weighted_sum = value * weight
-                else:
-                    weighted_sum += value * weight
-                
-                total_weight += weight
+            # 更新全局模型
+            self.global_model = self.plugin_manager.get_global_model()
             
-            avg_state[key] = weighted_sum / total_weight
-        
-        # 保存聚合后的模型状态（TODO: 需要根据实际模型类型创建和加载）
-        # self.global_model.load_state_dict(avg_state)
-        
-        # 清空模型更新
-        update_count = len(self.model_updates)
-        self.model_updates.clear()
-        
-        print(f"[SERVER] 模型聚合完成，聚合了 {update_count} 个客户端的模型更新")
-        
-        # 保存聚合后的模型
-        self.save_aggregated_models()
-        
+            # 清空模型更新
+            update_count = len(self.model_updates)
+            self.model_updates.clear()
+            
+            print(f"[SERVER] 模型聚合完成，聚合了 {update_count} 个客户端的模型更新")
+            
+            # 保存聚合后的模型
+            self.save_aggregated_models()
+            
+            return {
+                "status": "aggregated",
+                "model_updates_count": update_count
+            }
+        except Exception as e:
+            print(f"[SERVER] 模型聚合失败: {e}")
+            import traceback
+            traceback.print_exc()
+            return {"status": "error", "message": str(e)}
+    
+    def _get_default_config(self) -> Dict:
+        """获取默认配置"""
         return {
-            "status": "aggregated",
-            "model_updates_count": update_count
+            "model": {
+                "type": "unet",
+                "config": {
+                    "in_ch": 1,
+                    "out_ch": 1,
+                    "time_emb_dim": 128,
+                    "base_dim": 128
+                }
+            }
         }
     
     def save_aggregated_models(self):

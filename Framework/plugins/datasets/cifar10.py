@@ -1,0 +1,58 @@
+"""
+CIFAR10数据集插件
+"""
+import sys
+import os
+from pathlib import Path
+
+# 添加Framework目录到路径
+framework_dir = Path(__file__).parent.parent.parent
+if str(framework_dir) not in sys.path:
+    sys.path.insert(0, str(framework_dir))
+
+from typing import Dict, Any
+from torch.utils.data import DataLoader
+from torchvision import datasets, transforms
+from Framework.common.interfaces import IDataset
+from Framework.common.registry import register_dataset
+
+
+@register_dataset("cifar10")
+class CIFAR10DatasetPlugin(IDataset):
+    """CIFAR10数据集插件"""
+    
+    def __init__(self):
+        self.dataloader: DataLoader = None
+        self.channels = 3
+        self.image_size = 32
+    
+    def create_dataloader(self, config: Dict[str, Any]) -> DataLoader:
+        """创建CIFAR10数据加载器"""
+        root = config.get("root", "./data")
+        batch_size = config.get("batch_size", 256)
+        image_size = config.get("image_size", 32)
+        self.image_size = image_size
+        
+        transform = transforms.Compose([
+            transforms.RandomHorizontalFlip(p=0.5),
+            transforms.ToTensor(),
+            transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
+        ])
+        
+        dataset = datasets.CIFAR10(root=root, train=True, download=True, transform=transform)
+        self.dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+        return self.dataloader
+    
+    def get_data_info(self) -> Dict[str, Any]:
+        """获取数据信息"""
+        return {
+            "channels": self.channels,
+            "image_size": self.image_size,
+            "num_classes": 10
+        }
+    
+    def get_data_size(self) -> int:
+        """获取数据集大小"""
+        if self.dataloader is None:
+            return 0
+        return len(self.dataloader.dataset)

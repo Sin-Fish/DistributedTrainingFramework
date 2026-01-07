@@ -1,91 +1,188 @@
+"""
+训练模块，使用插件系统进行训练
+"""
 import torch
 import torch.nn as nn
 import torch.optim as optim
-import numpy as np
-from typing import Optional, Tuple, Dict
+from typing import Optional, Dict, Any
+from torch.utils.data import DataLoader
 
-# 注意：分布式训练将使用实际的模型（如UNet扩散模型），这里暂时保留SimpleLSTM作为占位
-# 实际使用时需要根据 train.py 中的模型定义来替换
-from models import SimpleLSTM
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+from Framework.common.plugin_loader import get_plugin_loader
+from Framework.common.registry import PluginRegistry
+from Framework.common.config_loader import ConfigLoader
 
 
 class TrainingModule:
-    """训练模块，处理本地模型训练（分布式训练）"""
+    """训练模块，处理本地模型训练（使用插件系统）"""
     
-    def __init__(self, epochs_per_round: int = 3, learning_rate: float = 0.001):
-        self.epochs_per_round = epochs_per_round
-        self.learning_rate = learning_rate
+    def __init__(self, config: Dict[str, Any] = None):
+        """
+        初始化训练模块
+        
+        Args:
+            config: 训练配置字典
+        """
+        # 加载所有插件
+        get_plugin_loader()
+        self.registry = PluginRegistry()
+        self.config = config or {}
         
         # 训练状态
         self.is_training = False
         self.current_round = 0
-        self.local_model: Optional[torch.nn.Module] = None
+        self.local_model: Optional[nn.Module] = None
         self.optimizer: Optional[optim.Optimizer] = None
-        self.data_size = 0  # 记录训练数据量
+        self.scheduler = None
+        self.train_loader: Optional[DataLoader] = None
+        self.data_size = 0
+        
+        # 训练策略实例
+        self.strategy_instance = None
+        self.device = None
     
-    def train_local_model(self, model: torch.nn.Module, train_loader: torch.utils.data.DataLoader, 
-                         device: Optional[torch.device] = None) -> int:
+    def initialize_from_config(self, config: Dict[str, Any]):
         """
-        训练本地模型（分布式训练）
+        从配置初始化训练模块
         
         Args:
-            model: 要训练的模型
-            train_loader: 训练数据加载器
-            device: 训练设备（CPU/GPU）
-        
-        Returns:
-            data_size: 训练数据量
+            config: 完整配置字典
         """
-        if device is None:
-            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.config = config
+        training_config = ConfigLoader.get_training_config(config)
+        strategy_name = training_config.get("strategy", "diffusion")
+        
+        # 获取训练策略插件
+        strategy_class = self.registry.get_strategy(strategy_name)
+        if strategy_class is None:
+            raise ValueError(f"未找到训练策略插件: {strategy_name}")
+        
+        self.strategy_instance = strategy_class()
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    
+    def setup_training(self, model: nn.Module, train_loader: DataLoader, 
+                      config: Dict[str, Any] = None):
+        """
+        设置训练环境
+        
+        Args:
+            model: 模型实例
+            train_loader: 训练数据加载器
+            config: 训练配置（如果为None则使用self.config）
+        """
+        if config is None:
+            config = self.config
+        else:
+            self.config = config
+        
+        training_config = ConfigLoader.get_training_config(config)
+        strategy_config = training_config.get("config", {})
         
         self.local_model = model
-        self.local_model.to(device)
-        self.local_model.train()
+        self.local_model.to(self.device)
+        self.train_loader = train_loader
+        self.data_size = len(train_loader.dataset)
         
         # 创建优化器
-        self.optimizer = torch.optim.Adam(self.local_model.parameters(), lr=self.learning_rate)
+        if self.strategy_instance is None:
+            strategy_name = training_config.get("strategy", "diffusion")
+            strategy_class = self.registry.get_strategy(strategy_name)
+            if strategy_class is None:
+                raise ValueError(f"未找到训练策略插件: {strategy_name}")
+            self.strategy_instance = strategy_class()
         
-        print(f"[CLIENT] 开始本地训练，设备: {device}")
+        self.optimizer = self.strategy_instance.create_optimizer(model, strategy_config)
         
-        # 计算数据量
-        self.data_size = len(train_loader.dataset)
-        print(f"[CLIENT] 训练数据量: {self.data_size}")
+        # 创建调度器
+        scheduler = self.strategy_instance.create_scheduler(self.optimizer, strategy_config)
+        self.scheduler = scheduler
         
-        # 训练循环
-        for epoch in range(self.epochs_per_round):
-            total_loss = 0
-            batch_count = 0
-            
-            for batch_idx, batch in enumerate(train_loader):
-                # 根据实际的数据格式处理batch
-                # 这里需要根据train.py中的实际训练循环来适配
-                self.optimizer.zero_grad()
-                
-                # TODO: 根据实际模型类型和损失函数进行前向传播和反向传播
-                # 示例：
-                # if isinstance(batch, (list, tuple)):
-                #     inputs, targets = batch
-                # else:
-                #     inputs = batch
-                # 
-                # inputs = inputs.to(device)
-                # outputs = self.local_model(inputs)
-                # loss = criterion(outputs, targets)
-                # loss.backward()
-                # self.optimizer.step()
-                # 
-                # total_loss += loss.item()
-                # batch_count += 1
-                pass
-            
-            if batch_count > 0:
-                avg_loss = total_loss / batch_count
-                print(f"[CLIENT] Epoch {epoch+1}/{self.epochs_per_round}, 平均损失: {avg_loss:.6f}")
-        
-        print("[CLIENT] 本地训练完成")
-        return self.data_size
+        print(f"[CLIENT] 训练环境设置完成:")
+        print(f"[CLIENT]   - 模型: {type(model).__name__}")
+        print(f"[CLIENT]   - 设备: {self.device}")
+        print(f"[CLIENT]   - 数据量: {self.data_size}")
+        print(f"[CLIENT]   - 优化器: {type(self.optimizer).__name__}")
+        if self.scheduler:
+            print(f"[CLIENT]   - 调度器: {type(self.scheduler).__name__}")
     
-    def get_trained_model(self) -> Optional[torch.nn.Module]:
+    def train_epoch(self) -> float:
+        """
+        训练一个epoch
+        
+        Returns:
+            平均损失
+        """
+        if self.local_model is None or self.train_loader is None:
+            raise RuntimeError("训练环境未设置，请先调用 setup_training()")
+        
+        if self.strategy_instance is None:
+            raise RuntimeError("训练策略未初始化")
+        
+        self.local_model.train()
+        total_loss = 0.0
+        batch_count = 0
+        
+        training_config = ConfigLoader.get_training_config(self.config)
+        strategy_config = training_config.get("config", {})
+        
+        for batch_idx, batch in enumerate(self.train_loader):
+            # 使用训练策略执行训练步骤（自动执行反向传播和参数更新）
+            metrics = self.strategy_instance.train_step(
+                self.local_model, batch, self.device, strategy_config, self.optimizer
+            )
+            
+            # 获取loss值（策略已执行反向传播）
+            loss_value = metrics.get("loss_value", metrics.get("loss"))
+            if isinstance(loss_value, torch.Tensor):
+                loss_value = loss_value.item()
+            
+            total_loss += loss_value
+            batch_count += 1
+        
+        avg_loss = total_loss / batch_count if batch_count > 0 else 0.0
+        
+        # 更新学习率
+        if self.scheduler is not None:
+            if isinstance(self.scheduler, type) and hasattr(self.scheduler, 'step'):
+                # 如果调度器需要loss值
+                if hasattr(self.scheduler, '__call__'):
+                    self.scheduler.step(avg_loss)
+                else:
+                    self.scheduler.step()
+        
+        return avg_loss
+    
+    def train_for_rounds(self, epochs_per_round: int = None) -> float:
+        """
+        训练多个epoch（一个训练轮次）
+        
+        Args:
+            epochs_per_round: 每个训练轮次的epoch数
+            
+        Returns:
+            平均损失
+        """
+        if epochs_per_round is None:
+            training_config = ConfigLoader.get_training_config(self.config)
+            epochs_per_round = training_config.get("config", {}).get("epochs_per_round", 3)
+        
+        self.current_round += 1
+        print(f"[CLIENT] 开始训练轮次 {self.current_round}，共 {epochs_per_round} 个epoch")
+        
+        total_loss = 0.0
+        for epoch in range(epochs_per_round):
+            avg_loss = self.train_epoch()
+            total_loss += avg_loss
+            print(f"[CLIENT] Epoch {epoch+1}/{epochs_per_round}, 平均损失: {avg_loss:.6f}")
+        
+        return total_loss / epochs_per_round
+    
+    def get_trained_model(self) -> Optional[nn.Module]:
         """获取训练好的模型"""
         return self.local_model
+    
+    def get_data_size(self) -> int:
+        """获取训练数据量"""
+        return self.data_size

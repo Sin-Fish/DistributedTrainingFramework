@@ -16,7 +16,14 @@ import requests
 from data_processor import DataProcessor
 from communication import CommunicationModule
 from training import TrainingModule
-from models import SimpleLSTM
+from plugin_manager import ClientPluginManager
+import sys
+import os
+
+# 添加Framework目录到路径，以便导入插件
+framework_dir = os.path.join(os.path.dirname(__file__), '..')
+if framework_dir not in sys.path:
+    sys.path.insert(0, framework_dir)
 
 
 # ==================== 客户端核心类 ====================
@@ -41,13 +48,11 @@ class DistributedClient:
         # 初始化组件
         self.data_processor = DataProcessor(privacy_level)
         self.communication = CommunicationModule(self.server_url, self.client_id, self.data_processor)
-        self.training = TrainingModule()
         
-        # 训练配置
-        self.sequence_length = 10
-        self.batch_size = 32
-        self.epochs_per_round = 3
-        self.learning_rate = 0.001
+        # 插件系统和配置（稍后通过load_config初始化）
+        self.config = None
+        self.plugin_manager = None
+        self.training = None
         
         print(f"""
         ╔══════════════════════════════════════╗
@@ -81,6 +86,79 @@ class DistributedClient:
         """获取最高频的行为字符串"""
         return self.data_processor.get_high_frequency_actions(top_k)
     
+    def load_config(self, config_path: Optional[str] = None, config_dict: Optional[Dict] = None):
+        """
+        加载配置
+        
+        Args:
+            config_path: 配置文件路径（YAML格式）
+            config_dict: 配置字典（如果提供，将使用此配置）
+        """
+        from Framework.common.config_loader import ConfigLoader
+        
+        if config_dict is not None:
+            self.config = config_dict
+        elif config_path:
+            self.config = ConfigLoader.load_from_file(config_path)
+        else:
+            # 尝试从默认路径加载
+            default_config_path = os.path.join(
+                os.path.dirname(__file__), "..", "config", "config.yaml"
+            )
+            if os.path.exists(default_config_path):
+                self.config = ConfigLoader.load_from_file(default_config_path)
+                print(f"[CLIENT] 从默认路径加载配置: {default_config_path}")
+            else:
+                # 使用环境变量或默认配置
+                env_config = ConfigLoader.load_from_env()
+                if env_config:
+                    self.config = env_config
+                else:
+                    # 使用默认配置
+                    self.config = self._get_default_config()
+                    print("[CLIENT] 使用默认配置")
+        
+        # 初始化插件管理器
+        self.plugin_manager = ClientPluginManager(self.config)
+        
+        # 初始化训练模块
+        self.training = TrainingModule(self.config)
+        self.training.initialize_from_config(self.config)
+        
+        print("[CLIENT] 配置加载完成")
+    
+    def _get_default_config(self) -> Dict:
+        """获取默认配置"""
+        return {
+            "model": {
+                "type": "unet",
+                "config": {
+                    "in_ch": 1,
+                    "out_ch": 1,
+                    "time_emb_dim": 128,
+                    "base_dim": 128
+                }
+            },
+            "dataset": {
+                "type": "mnist",
+                "config": {
+                    "root": "./data",
+                    "batch_size": 256,
+                    "image_size": 32,
+                    "num_workers": 4
+                }
+            },
+            "training": {
+                "strategy": "diffusion",
+                "config": {
+                    "timesteps": 1000,
+                    "epochs_per_round": 3,
+                    "learning_rate": 2e-4,
+                    "optimizer": "AdamW",
+                    "scheduler": "adaptive"
+                }
+            }
+        }
     
     # ==================== 分布式训练通信接口 ====================
     def register_to_server(self) -> bool:
@@ -152,21 +230,26 @@ class DistributedClient:
             print("[CLIENT] 未收到训练开始指令，退出流程")
             return
         
-        # 7. 开始本地训练
+        # 7. 加载配置和初始化插件
+        print("[CLIENT] 加载配置和初始化插件...")
+        self.load_config()  # 从配置文件或环境变量加载
+        
+        # 8. 开始本地训练
         print("[CLIENT] 开始本地训练...")
-        # 更新状态为训练中
         self.communication.send_status_update("training", 0.0)
         
-        # TODO: 根据train.py中的实际训练代码来初始化模型和数据加载器
-        # 这里需要根据实际的扩散模型训练逻辑来替换
-        # 示例：
-        # model = UNet(...)  # 从train.py导入
-        # train_loader = create_dataloader(...)  # 根据train.py中的数据加载方式
-        # data_size = self.training.train_local_model(model, train_loader)
+        # 使用插件系统创建模型和数据加载器
+        model = self.plugin_manager.create_model()
+        train_loader = self.plugin_manager.create_dataloader()
         
-        print("[CLIENT] 训练模块已准备好，等待实际训练实现")
+        # 设置训练环境
+        self.training.setup_training(model, train_loader, self.config)
         
-        # 8. 提交模型更新
+        # 执行训练
+        avg_loss = self.training.train_for_rounds()
+        print(f"[CLIENT] 训练完成，平均损失: {avg_loss:.6f}")
+        
+        # 9. 提交模型更新
         self.submit_model_updates()
         
         # 训练和模型上传完成后更新状态为完成
