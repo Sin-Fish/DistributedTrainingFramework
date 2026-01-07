@@ -1,0 +1,33 @@
+// Color Palette
+$primary-color: #409eff;
+$success-color: #67c23a;
+$warning-color: #e6a23c;
+$danger-color: #f56c6c;
+$info-color: #909399;
+
+// Layout
+$sidebar-width: 240px;
+$header-height: 60px;
+
+// Spacing
+$base-spacing: 16px;
+$double-spacing: $base-spacing * 2;
+$half-spacing: $base-spacing / 2;
+
+// Border Radius
+$border-radius-base: 4px;
+$border-radius-medium: 6px;
+$border-radius-large: 8px;
+
+// Shadows
+$box-shadow-base: 0 2px 4px rgba(0, 0, 0, 0.12), 0 0 6px rgba(0, 0, 0, 0.04);
+$box-shadow-light: 0 2px 12px 0 rgba(0, 0, 0, 0.1);
+
+// Fonts
+$font-size-base: 14px;
+$font-size-small: 13px;
+$font-size-large: 16px;
+
+$font-weight-primary: 500;
+$font-weight-semibold: 600;
+$font-weight-bold: 700;

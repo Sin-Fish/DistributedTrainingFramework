@@ -114,3 +114,5 @@ aggregated_models/
 test_data/
 .env
 .cursor/
+
+node_modules/

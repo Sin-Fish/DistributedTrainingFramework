@@ -2,28 +2,51 @@
 插件注册表
 管理所有已注册的插件
 """
+import sys
 from typing import Dict, Type, Optional, Any
 from .interfaces import IModel, IDataset, ITrainingStrategy, IEvaluator
 
 
+def _get_registry_storage():
+    """获取全局注册表存储字典，确保跨模块共享"""
+    # 使用 sys.modules 的 __builtin__ 模块来存储全局字典
+    # 这样可以确保无论从哪个路径导入，都使用同一个存储
+    builtin_module = sys.modules.get('__builtin__', sys.modules.get('builtins'))
+    storage_key = '__plugin_registry_instances__'
+    
+    if not hasattr(builtin_module, storage_key):
+        setattr(builtin_module, storage_key, {})
+    
+    return getattr(builtin_module, storage_key)
+
+
 class PluginRegistry:
-    """插件注册表，单例模式"""
-    _instance = None
-    _initialized = False
+    """插件注册表，真正的跨模块单例模式"""
+    _singleton_key = 'PluginRegistry'
     
     def __new__(cls):
-        if cls._instance is None:
-            cls._instance = super(PluginRegistry, cls).__new__(cls)
-        return cls._instance
-
+        # 使用全局存储字典来确保跨模块共享
+        storage = _get_registry_storage()
+        if cls._singleton_key not in storage:
+            instance = super(PluginRegistry, cls).__new__(cls)
+            storage[cls._singleton_key] = instance
+        return storage[cls._singleton_key]
+    
+    @classmethod
+    def get_instance(cls):
+        """获取单例实例（推荐使用此方法）"""
+        return cls()
+    
     def __init__(self):
-        # 使用特殊标志确保只初始化一次
-        if not PluginRegistry._initialized:
-            self.models: Dict[str, Type[IModel]] = {}
-            self.datasets: Dict[str, Type[IDataset]] = {}
-            self.strategies: Dict[str, Type[ITrainingStrategy]] = {}
-            self.evaluators: Dict[str, Type[IEvaluator]] = {}
-            PluginRegistry._initialized = True
+        # 检查是否已经初始化过（通过检查是否有 models 属性）
+        if hasattr(self, 'models'):
+            return
+        
+        # 初始化注册表
+        self.models: Dict[str, Type[IModel]] = {}
+        self.datasets: Dict[str, Type[IDataset]] = {}
+        self.strategies: Dict[str, Type[ITrainingStrategy]] = {}
+        self.evaluators: Dict[str, Type[IEvaluator]] = {}
     
     def register_model(self, name: str, plugin_class: Type[IModel]):
         """注册模型插件"""
@@ -71,8 +94,8 @@ class PluginRegistry:
         }
 
 
-# 模块级的注册表实例，确保装饰器使用同一实例
-_global_registry = PluginRegistry()
+# 模块级的注册表实例，使用 get_instance() 确保跨模块单例
+_global_registry = PluginRegistry.get_instance()
 
 # 装饰器函数，用于注册插件
 def register_model(name: str):
