@@ -34,11 +34,6 @@ class FederatedServerCore:
         self.global_model = None  # 全局模型（分布式训练中通常只有一个模型）
         self.model_updates: List[Dict] = []  # 模型更新池（存储所有客户端的更新）
         
-        # 嵌入模型（保留用于后续扩展，分布式训练可能不需要）
-        self.embedding_model = None
-        self.embedding_model_hash = None
-        self.embedding_dim = 384
-        
         # 训练状态跟踪
         self.training_start_events: Dict[str, asyncio.Event] = {}  # 用于跟踪客户端训练开始事件
         self.readiness_check_events: Dict[str, asyncio.Event] = {}  # 用于跟踪客户端就位检查事件
@@ -52,124 +47,8 @@ class FederatedServerCore:
         # 跟踪客户端超时次数，多次超时后移除客户端
         self.client_timeout_counts: Dict[str, int] = {}
         
-        # 初始化时尝试加载本地模型
-        self._initialize_embedding_model()
-        
         # 状态监控任务 - 将在 start() 中启动
         self.monitor_task: Optional[asyncio.Task] = None
-    
-    def _initialize_embedding_model(self):
-        """初始化嵌入模型，优先从本地加载"""
-        model_name = "all-MiniLM-L6-v2"
-        model_dir = f"./models/{model_name}"
-        
-        print(f"[SERVER] 初始化嵌入模型...")
-        
-        # 检查是否可以导入SentenceTransformer
-        try:
-            from sentence_transformers import SentenceTransformer
-        except ImportError as e:
-            print(f"[SERVER] 无法导入SentenceTransformer: {e}")
-            print("[SERVER] 请运行 'pip install -r requirements.txt' 安装依赖")
-            raise HTTPException(
-                status_code=500,
-                detail=f"无法导入SentenceTransformer: {e}"
-            )
-        
-        if os.path.exists(model_dir):
-            try:
-                print(f"[SERVER] 从本地加载模型: {model_dir}")
-                self.embedding_model = SentenceTransformer(model_dir)
-                
-                # 计算并存储模型哈希
-                self.embedding_model_hash = self._compute_model_hash(model_dir)
-                print(f"[SERVER] 本地模型加载成功，哈希: {self.embedding_model_hash[:16]}")
-            except Exception as e:
-                print(f"[SERVER] 从本地加载模型失败: {e}，将重新下载")
-                self._download_model_sync(model_name)
-        else:
-            print(f"[SERVER] 本地模型不存在: {model_dir}，开始下载")
-            self._download_model_sync(model_name)
-
-    def _compute_model_hash(self, model_path: str) -> str:
-        """计算模型目录的哈希值"""
-        import hashlib
-        import os
-        
-        hash_obj = hashlib.sha256()
-        
-        for root, dirs, files in os.walk(model_path):
-            for file in sorted(files):
-                file_path = os.path.join(root, file)
-                with open(file_path, 'rb') as f:
-                    while chunk := f.read(8192):
-                        hash_obj.update(chunk)
-        
-        return hash_obj.hexdigest()
-
-    def _download_model_sync(self, model_name: str):
-        """同步下载模型，优先尝试从本地加载"""
-        try:
-            print(f"[SERVER] 正在加载嵌入模型 {model_name}...")
-            
-            models_dir = "./models"
-            os.makedirs(models_dir, exist_ok=True)
-            
-            # 检查是否可以导入SentenceTransformer
-            from sentence_transformers import SentenceTransformer
-            
-            model_path = f"{models_dir}/{model_name}"
-            
-            # 首先尝试从本地路径加载
-            if os.path.exists(model_path):
-                print(f"[SERVER] 从本地路径加载模型: {model_path}")
-                model = SentenceTransformer(model_path)
-            else:
-                print(f"[SERVER] 本地模型不存在: {model_path}，尝试在线下载...")
-                
-                # 下载模型
-                model = SentenceTransformer(model_name)
-                model.save(f"{models_dir}/{model_name}")
-                print(f"[SERVER] 模型下载完成，保存至 {models_dir}/{model_name}")
-            
-            # 加载模型
-            self.embedding_model = model
-            
-            # 计算并存储模型哈希
-            self.embedding_model_hash = self._compute_model_hash(f"{models_dir}/{model_name}")
-            print(f"[SERVER] 模型哈希: {self.embedding_model_hash[:16]}")
-            
-        except Exception as e:
-            print(f"[SERVER] 加载模型失败: {e}")
-            print(f"[SERVER] 尝试使用备用方案...")
-            
-            # 如果下载失败，使用随机嵌入作为备用方案
-            try:
-                import numpy as np
-                
-                class MockSentenceTransformer:
-                    def __init__(self):
-                        self.embedding_dim = 384  # all-MiniLM-L6-v2的维度
-                        print(f"[SERVER] 已创建随机嵌入生成器，服务器将继续运行")
-                    
-                    def encode(self, sentences, **kwargs):
-                        import numpy as np
-                        # 返回随机向量作为嵌入
-                        embedding_dim = 384  # all-MiniLM-L6-v2的维度
-                        embeddings = np.random.rand(len(sentences), embedding_dim).astype(np.float32)
-                        return embeddings
-                
-                self.embedding_model = MockSentenceTransformer()
-                self.embedding_model_hash = "fallback_model"
-                
-                print("[SERVER] 已创建随机嵌入生成器，服务器将继续运行")
-                
-            except Exception as e2:
-                print(f"[SERVER] 备用方案也失败了: {e2}")
-                raise HTTPException(
-                    status_code=500, 
-                    detail=f"无法加载模型: {e}，备用方案也失败: {e2}"
-                )
 
     # ==================== 核心业务逻辑 ====================
     async def handle_client_register(self, req):
@@ -186,26 +65,12 @@ class FederatedServerCore:
                 "last_seen": datetime.now().isoformat()
             })
             
-            # 验证嵌入模型一致性
-            if hasattr(req, 'embedding_hash') and req.embedding_hash != self.embedding_model_hash:
-                print(f"[SERVER] 客户端 {client_id} 嵌入模型哈希不匹配")
-                return JSONResponse(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    content={
-                        "status": "error",
-                        "message": "嵌入模型版本不匹配，请更新模型",
-                        "server_model_hash": self.embedding_model_hash,
-                        "client_model_hash": req.embedding_hash
-                    }
-                )
-            
             return {"status": "updated", "client_id": client_id}
         
         # 新客户端注册
         client_info = {
             "id": client_id,
             "data_fingerprint": req.data_fingerprint,
-            "embedding_version": req.embedding_version,
             "sample_count": req.sample_count,
             "status": "idle",
             "registered_at": datetime.now().isoformat(),
@@ -221,19 +86,6 @@ class FederatedServerCore:
         self.training_start_events[client_id] = asyncio.Event()
         self.readiness_check_events[client_id] = asyncio.Event()
         
-        # 验证嵌入模型一致性
-        if hasattr(req, 'embedding_hash') and req.embedding_hash != self.embedding_model_hash:
-            print(f"[SERVER] 客户端 {client_id} 嵌入模型哈希不匹配")
-            return JSONResponse(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                content={
-                    "status": "error",
-                    "message": "嵌入模型版本不匹配，请更新模型",
-                    "server_model_hash": self.embedding_model_hash,
-                    "client_model_hash": req.embedding_hash
-                }
-            )
-        
         # 验证数据格式（这里可以添加更复杂的验证逻辑）
         if req.sample_count < 100:
             return JSONResponse(
@@ -241,8 +93,7 @@ class FederatedServerCore:
                 content={
                     "status": "warning",
                     "message": "数据量较少，可能影响训练效果",
-                    "client_id": client_id,
-                    "model_hash": self.embedding_model_hash
+                    "client_id": client_id
                 }
             )
         
@@ -255,8 +106,7 @@ class FederatedServerCore:
         return {
             "status": "registered", 
             "client_id": client_id, 
-            "queue_position": len(self.training_queue),
-            "model_hash": self.embedding_model_hash
+            "queue_position": len(self.training_queue)
         }
     
     async def handle_status_update(self, status_update: ClientStatus):
@@ -350,16 +200,13 @@ class FederatedServerCore:
         
         # 准备训练指令
         training_info = {
-            "prototypes": self.global_prototypes.tolist() if self.global_prototypes is not None else None,
-            "prototype_labels": self.prototype_labels,
-            "model_arch": "SimpleLSTM",
+            "model_arch": "UNet",  # 扩散模型使用UNet
             "model_config": {
-                "input_size": 384,
-                "hidden_size": 128,
-                "output_size": 100
+                "channels": 1,  # MNIST是灰度图
+                "dim": 64,
+                "dim_mults": [1, 2, 4, 8]
             },
-            "clients": ready_clients,
-            "model_hash": self.embedding_model_hash
+            "clients": ready_clients
         }
         
         # 更新客户端状态
@@ -608,9 +455,6 @@ class FederatedServerCore:
     async def get_model_info(self):
         """获取模型信息"""
         return {
-            "model_hash": self.embedding_model_hash,
-            "embedding_dim": self.embedding_dim,
-            "model_available": self.embedding_model is not None,
             "prototypes_count": len(self.prototype_labels) if self.prototype_labels else 0,
             "client_count": len(self.client_registry),
             "training_queue_size": len(self.training_queue)

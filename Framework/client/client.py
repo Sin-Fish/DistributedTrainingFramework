@@ -12,7 +12,6 @@ import socket
 
 import numpy as np
 import requests
-from sentence_transformers import SentenceTransformer
 
 from data_processor import DataProcessor
 from communication import CommunicationModule
@@ -43,10 +42,6 @@ class FederatedClient:
         self.data_processor = DataProcessor(privacy_level)
         self.communication = CommunicationModule(self.server_url, self.client_id, self.data_processor)
         self.training = TrainingModule()
-        
-        # 嵌入模型
-        self.embedding_model = None
-        self.embedding_dim = 384
         
         # 训练配置
         self.sequence_length = 10
@@ -286,7 +281,6 @@ if __name__ == "__main__":
     
     # 检查 sentence-transformers
     try:
-        from sentence_transformers import SentenceTransformer
         print(f"[CLIENT] ✓ sentence-transformers 已安装")
     except ImportError as e:
         print(f"[CLIENT] ❌ sentence-transformers 未安装: {e}")

@@ -17,7 +17,6 @@ class DataProcessor:
         self.privacy_filter = PrivacyFilter(privacy_level)
         self.raw_data: List[Dict] = []
         self.behavior_strings: List[str] = []
-        self.behavior_embeddings: np.ndarray = None
         self.browser_processes = ['chrome.exe', 'firefox.exe', 'msedge.exe', 'opera.exe', 'safari.exe']  # 浏览器进程列表
 
     def get_unique_process_count(self) -> int:

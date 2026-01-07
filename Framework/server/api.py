@@ -88,7 +88,6 @@ class FederatedServerAPI:
                     "status": "training_start",
                     "message": "训练已开始，请开始本地训练",
                     "training_info": {
-                        "model_hash": self.core.embedding_model_hash
                     }
                 }
             except asyncio.TimeoutError:
@@ -120,8 +119,6 @@ class FederatedServerAPI:
             return {
                 "status": "ready_check_initiated",
                 "message": f"已向客户端 {client_id} 发送就位检查信号",
-                "model_hash": self.core.embedding_model_hash,
-                "model_available": self.core.embedding_model is not None
             }
         
         @self.app.get("/api/client/wait-readiness-check")
@@ -148,8 +145,6 @@ class FederatedServerAPI:
                 return {
                     "status": "ready_check",
                     "message": f"客户端 {client_id} 进行就位检查",
-                    "model_hash": self.core.embedding_model_hash,
-                    "model_available": self.core.embedding_model is not None
                 }
             except asyncio.TimeoutError:
                 # 超时返回

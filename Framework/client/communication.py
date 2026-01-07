@@ -3,16 +3,14 @@ import torch
 import torch.nn as nn
 import numpy as np
 import json
-import os  # 添加缺失的os导入
-import zipfile  # 添加缺失的zipfile导入
+import os
 from typing import Dict, List, Optional, Tuple, Any
 from datetime import datetime
-import requests
 import threading
 import time
 from collections import defaultdict
 from models import SimpleLSTM
-from data_processor import DataProcessor  # 添加缺失的导入
+from data_processor import DataProcessor
 
 
 class CommunicationModule:
@@ -29,264 +27,6 @@ class CommunicationModule:
         self.is_registered = False
         self.last_heartbeat = time.time()
         self.request_timeout = 60  # 增加请求超时时间，以适应长轮询
-        
-        # 嵌入模型
-        self.embedding_model = None
-        self.embedding_dim = 384
-        
-        # 本地模型缓存路径
-        self.model_cache_path = "./model_cache"
-        self.model_name = "all-MiniLM-L6-v2"
-        
-        # 服务器模型哈希
-        self.server_model_hash = None  # 添加这个属性的初始化
-    
-    def get_embedding_model(self):
-        """获取嵌入模型，如果本地没有则从服务器下载"""
-        from sentence_transformers import SentenceTransformer
-        
-        # 首先尝试从服务器获取模型信息
-        try:
-            response = requests.get(
-                f"{self.server_url}/api/system/model_info",
-                timeout=self.request_timeout
-            )
-            
-            if response.status_code == 200:
-                model_info = response.json()
-                model_hash = model_info.get('model_hash', '')
-                
-                # 检查本地是否有匹配的模型
-                if self.check_local_model(model_hash):
-                    print("[CLIENT] 本地已存在匹配的模型，准备加载...")
-                    
-                    # 检查是否存在嵌套目录结构
-                    model_path = f"{self.model_cache_path}/{self.model_name}"
-                    nested_path = f"{model_path}/{self.model_name}"
-                    if os.path.exists(nested_path):
-                        print(f"[CLIENT] 检测到嵌套模型目录结构，使用路径: {nested_path}")
-                        model_path = nested_path
-                    
-                    print(f"[CLIENT] 从本地缓存加载模型: {model_path}")
-                    return SentenceTransformer(model_path)
-                else:
-                    print(f"[CLIENT] 本地无匹配模型，从服务器下载 (Hash: {model_hash[:16]}...)")
-                    
-                    # 从服务器下载模型
-                    if self._download_model_from_server(self.model_name):
-                        # 下载成功，加载模型
-                        model_path = f"{self.model_cache_path}/{self.model_name}"
-                        nested_path = f"{model_path}/{self.model_name}"
-                        if os.path.exists(nested_path):
-                            print(f"[CLIENT] 检测到嵌套模型目录结构，使用路径: {nested_path}")
-                            model_path = nested_path
-                        
-                        print(f"[CLIENT] 从本地缓存加载模型: {model_path}")
-                        return SentenceTransformer(model_path)
-                    else:
-                        print("[CLIENT] 从服务器下载模型失败，使用随机嵌入作为备用方案")
-                        return None
-            else:
-                print(f"[CLIENT] 获取模型信息失败: {response.status_code}")
-                print("[CLIENT] 使用随机嵌入作为备用方案")
-                return None
-        except Exception as e:
-            print(f"[CLIENT] 获取嵌入模型时发生错误: {e}")
-            print("[CLIENT] 使用随机嵌入作为备用方案")
-            return None
-
-    def check_local_model(self, server_model_hash: str) -> bool:
-        """检查本地模型是否与服务器模型匹配"""
-        hash_file_path = f"{self.model_cache_path}/{self.model_name}_hash.txt"
-        
-        if not os.path.exists(hash_file_path):
-            print("[CLIENT] 本地模型哈希文件不存在")
-            return False
-        
-        try:
-            with open(hash_file_path, 'r') as f:
-                local_hash = f.read().strip()
-            
-            print(f"[CLIENT] 本地模型哈希: {local_hash[:16] if local_hash else 'None'}")
-            print(f"[CLIENT] 服务器模型哈希: {server_model_hash[:16] if server_model_hash else 'None'}")
-            
-            return local_hash == server_model_hash
-        except Exception as e:
-            print(f"[CLIENT] 检查本地模型哈希时出错: {e}")
-            return False
-    
-    def _download_model_from_server(self, model_name: str) -> bool:
-        """从服务器下载模型"""
-        import time
-        last_print_time = 0  # 记录上次打印时间
-        
-        try:
-            print(f"[CLIENT] 开始下载模型 {model_name}...")
-            
-            # 获取模型下载链接
-            download_url = f"{self.server_url}/api/model/download"
-            
-            # 发送下载请求（流式下载）
-            response = requests.get(download_url, stream=True, timeout=300)
-            
-            if response.status_code != 200:
-                print(f"[CLIENT] 下载请求失败: {response.status_code}")
-                return False
-            
-            # 获取文件总大小
-            total_size = int(response.headers.get('content-length', 0))
-            print(f"[CLIENT] 模型文件大小: {total_size / (1024*1024):.2f} MB")
-            
-            # 创建临时文件保存下载内容
-            temp_dir = "./temp_downloads"
-            os.makedirs(temp_dir, exist_ok=True)
-            
-            temp_filename = os.path.join(temp_dir, f"{model_name}_download_{int(time.time())}.zip")
-            
-            # 保存下载内容到临时文件
-            downloaded_size = 0
-            start_time = time.time()
-            
-            with open(temp_filename, 'wb') as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    if chunk:
-                        f.write(chunk)
-                        downloaded_size += len(chunk)
-                        
-                        # 控制打印频率，每2秒打印一次
-                        current_time = time.time()
-                        if current_time - last_print_time >= 2.0:
-                            progress = (downloaded_size / total_size) * 100 if total_size > 0 else 0
-                            print(f"[CLIENT] 下载进度: {progress:.1f}% ({downloaded_size}/{total_size} bytes)")
-                            last_print_time = current_time
-            
-            # 创建模型缓存目录
-            model_cache_dir = f"{self.model_cache_path}/{model_name}"
-            os.makedirs(model_cache_dir, exist_ok=True)
-            
-            # 解压模型文件
-            print(f"[CLIENT] 解压模型文件...")
-            with zipfile.ZipFile(temp_filename, 'r') as zip_ref:
-                zip_ref.extractall(model_cache_dir)
-            
-            # 保存模型哈希
-            hash_file_path = f"{self.model_cache_path}/{model_name}_hash.txt"
-            with open(hash_file_path, 'w') as f:
-                f.write(self.server_model_hash)
-            
-            # 清理临时文件
-            os.remove(temp_filename)
-            if os.path.exists(temp_dir) and not os.listdir(temp_dir):
-                os.rmdir(temp_dir)
-            
-            print(f"[CLIENT] 模型下载完成: {model_cache_dir}")
-            return True
-            
-        except Exception as e:
-            print(f"[CLIENT] 下载模型失败: {e}")
-            return False
-    
-    def load_embedding_model(self, server_model_hash: str):
-        """加载嵌入模型，如果本地没有则从服务器下载"""
-        import traceback
-        
-        # 首先检查 PyTorch 是否安装
-        print("[CLIENT] 检查 PyTorch 环境...")
-        try:
-            import torch
-            print(f"[CLIENT] ✓ PyTorch 已安装，版本: {torch.__version__}")
-            print(f"[CLIENT]   - CUDA 可用: {torch.cuda.is_available()}")
-            print(f"[CLIENT]   - CUDA 版本: {torch.version.cuda if torch.cuda.is_available() else 'N/A'}")
-        except ImportError as e:
-            print(f"[CLIENT] ❌ PyTorch 未安装或导入失败")
-            print(f"[CLIENT]   错误详情: {e}")
-            print(f"[CLIENT]   请检查 Docker 镜像是否正确安装了 PyTorch")
-            raise Exception(f"PyTorch 未安装: {e}")
-        
-        # 检查 sentence-transformers 是否可用
-        print("[CLIENT] 检查 sentence-transformers 库...")
-        try:
-            from sentence_transformers import SentenceTransformer
-            print(f"[CLIENT] ✓ sentence-transformers 已安装")
-        except ImportError as e:
-            print(f"[CLIENT] ❌ sentence-transformers 未安装或导入失败")
-            print(f"[CLIENT]   错误详情: {e}")
-            raise Exception(f"sentence-transformers 未安装: {e}")
-        
-        model_path = f"{self.model_cache_path}/{self.model_name}"
-        
-        # 检查本地是否有匹配哈希的模型
-        if self.check_local_model(server_model_hash):
-            print(f"[CLIENT] 本地已存在匹配的模型，准备加载...")
-            
-            # 检查是否存在嵌套目录结构
-            nested_path = f"{model_path}/{self.model_name}"
-            if os.path.exists(nested_path):
-                print(f"[CLIENT] 检测到嵌套模型目录结构，使用路径: {nested_path}")
-                model_path = nested_path
-            
-            print(f"[CLIENT] 从本地缓存加载模型: {model_path}")
-            print(f"[CLIENT] 检查模型路径是否存在...")
-            if not os.path.exists(model_path):
-                raise Exception(f"模型路径不存在: {model_path}")
-            
-            # 列出模型目录内容
-            if os.path.isdir(model_path):
-                files = os.listdir(model_path)
-                print(f"[CLIENT] 模型目录包含 {len(files)} 个文件/目录: {files[:5]}...")  # 只显示前5个
-            
-            try:
-                print(f"[CLIENT] 开始加载 SentenceTransformer 模型...")
-                self.embedding_model = SentenceTransformer(model_path)
-                self.embedding_dim = self.embedding_model.get_sentence_embedding_dimension()
-                print(f"[CLIENT] ✓ 模型加载成功，嵌入维度: {self.embedding_dim}")
-            except Exception as e:
-                print(f"[CLIENT] ❌ 加载模型时发生错误:")
-                print(f"[CLIENT]   异常类型: {type(e).__name__}")
-                print(f"[CLIENT]   错误信息: {str(e)}")
-                print(f"[CLIENT]   详细堆栈:")
-                for line in traceback.format_exc().split('\n'):
-                    if line.strip():
-                        print(f"[CLIENT]     {line}")
-                raise
-        else:
-            # 从服务器下载模型
-            print(f"[CLIENT] 本地模型不存在或哈希不匹配，开始下载...")
-            if self._download_model_from_server(self.model_name):
-                # 下载成功，加载模型
-                nested_path = f"{model_path}/{self.model_name}"
-                if os.path.exists(nested_path):
-                    print(f"[CLIENT] 检测到嵌套模型目录结构，使用路径: {nested_path}")
-                    model_path = nested_path
-                
-                print(f"[CLIENT] 从本地缓存加载模型: {model_path}")
-                try:
-                    self.embedding_model = SentenceTransformer(model_path)
-                    self.embedding_dim = self.embedding_model.get_sentence_embedding_dimension()
-                    print(f"[CLIENT] ✓ 模型加载成功，嵌入维度: {self.embedding_dim}")
-                except Exception as e:
-                    print(f"[CLIENT] ❌ 加载模型时发生错误:")
-                    print(f"[CLIENT]   异常类型: {type(e).__name__}")
-                    print(f"[CLIENT]   错误信息: {str(e)}")
-                    print(f"[CLIENT]   详细堆栈:")
-                    for line in traceback.format_exc().split('\n'):
-                        if line.strip():
-                            print(f"[CLIENT]     {line}")
-                    raise
-            else:
-                print(f"[CLIENT] 模型下载失败，无法继续执行")
-                raise Exception("模型下载失败")
-    
-    def embed_behavior_strings(self, strings: List[str]) -> np.ndarray:
-        """将行为字符串转换为嵌入向量"""
-        if self.embedding_model is None:
-            print("[CLIENT] 无法加载嵌入模型，使用随机向量作为嵌入（备用方案）")
-            embeddings = np.random.rand(len(strings), self.embedding_dim).astype(np.float32)
-            return embeddings
-        
-        print(f"[CLIENT] 嵌入 {len(strings)} 个行为字符串...")
-        embeddings = self.embedding_model.encode(strings, show_progress_bar=False)
-        return embeddings
     
     def register_to_server(self) -> bool:
         """向服务器报到"""
@@ -301,7 +41,6 @@ class CommunicationModule:
         payload = {
             "client_id": self.client_id,
             "data_fingerprint": fingerprint,
-            "embedding_version": "all-MiniLM-L6-v2",
             "sample_count": len(self.data_processor.behavior_strings)
         }
         
@@ -309,30 +48,12 @@ class CommunicationModule:
             response = requests.post(
                 f"{self.server_url}/api/client/register",
                 json=payload,
-                timeout=30  # 增加超时时间
+                timeout=30
             )
             
             if response.status_code == 200:
                 data = response.json()
                 print(f"[CLIENT] 报到成功: {data}")
-                
-                # 如果服务器返回了模型哈希，加载嵌入模型
-                if "model_hash" in data:
-                    server_model_hash = data["model_hash"]
-                    try:
-                        self.load_embedding_model(server_model_hash)
-                        # 将加载的模型引用也赋给data_processor，以便在聚类中使用
-                        self.data_processor.embedding_model = self.embedding_model
-                    except Exception as e:
-                        print(f"[CLIENT] ❌ 加载嵌入模型失败: {e}")
-                        print(f"[CLIENT]   异常类型: {type(e).__name__}")
-                        import traceback
-                        print(f"[CLIENT]   完整错误堆栈:")
-                        for line in traceback.format_exc().split('\n'):
-                            if line.strip():
-                                print(f"[CLIENT]     {line}")
-                        return False
-                
                 self.is_registered = True
                 return True
             else:
@@ -341,7 +62,6 @@ class CommunicationModule:
         except Exception as e:
             print(f"[CLIENT] 报到异常: {e}")
             return False
-    
     def submit_high_freq_data(self, top_k: int = 50) -> bool:
         """提交高频数据用于联邦聚类"""
         print("[CLIENT] 提交高频数据...")
@@ -429,15 +149,6 @@ class CommunicationModule:
                 if confirm_response.status_code == 200:
                     confirm_data = confirm_response.json()
                     print(f"[CLIENT] 客户端 {self.client_id} 就位确认成功")
-                    
-                    # 检查服务器返回的模型哈希
-                    server_model_hash = data.get('model_hash')
-                    if server_model_hash and self.server_model_hash != server_model_hash:
-                        print(f"[CLIENT] 模型哈希不匹配，下载新模型...")
-                        # 更新本地服务器模型哈希
-                        self.server_model_hash = server_model_hash
-                        self.load_embedding_model(server_model_hash)
-                    
                     return True
                 else:
                     print(f"[CLIENT] 就位确认失败: {confirm_response.status_code}")
