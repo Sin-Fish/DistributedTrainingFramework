@@ -23,10 +23,7 @@ class CommunicationModule:
         self.client_id = client_id
         self.data_processor = data_processor
         
-        # 联邦学习状态
-        self.global_prototypes: Optional[np.ndarray] = None
-        self.prototype_labels: List[str] = []
-        self.prototype_mapping: Dict[int, List[int]] = {}  # 原型->数据索引映射
+        # 分布式训练状态（保留用于后续扩展）
         
         # 通信状态
         self.is_registered = False
@@ -378,66 +375,6 @@ class CommunicationModule:
             print(f"[CLIENT] 提交高频数据时发生错误: {e}")
             return False
     
-    def fetch_prototypes(self) -> bool:
-        """从服务器获取全局原型"""
-        print("[CLIENT] 获取全局原型...")
-        
-        try:
-            response = requests.get(
-                f"{self.server_url}/api/system/prototypes",
-                timeout=self.request_timeout  # 使用更长的超时时间
-            )
-            
-            if response.status_code == 200:
-                data = response.json()
-                self.global_prototypes = np.array(data["prototypes"])
-                self.prototype_labels = data["labels"]
-                
-                print(f"[CLIENT] 成功获取 {len(self.prototype_labels)} 个全局原型")
-                
-                # 立即进行数据映射
-                self.map_to_prototypes(self.global_prototypes)
-                return True
-            else:
-                print(f"[CLIENT] 获取原型失败: {response.status_code} - {response.text}")
-                return False
-                
-        except requests.exceptions.Timeout:
-            print(f"[CLIENT] 获取原型超时 (超过{self.request_timeout}秒)")
-            return False
-        except Exception as e:
-            print(f"[CLIENT] 获取原型时发生错误: {e}")
-            return False
-    
-    def map_to_prototypes(self, prototypes: np.ndarray):
-        """将本地数据映射到全局原型"""
-        print("[CLIENT] 将本地数据映射到全局原型...")
-        
-        # 计算本地数据的嵌入
-        if self.data_processor.behavior_embeddings is None:
-            self.data_processor.behavior_embeddings = self.embed_behavior_strings(
-                self.data_processor.behavior_strings
-            )
-        
-        # 为每个本地向量找到最近的原型
-        from sklearn.metrics.pairwise import pairwise_distances_argmin
-        prototype_indices = pairwise_distances_argmin(self.data_processor.behavior_embeddings, prototypes)
-        
-        # 构建映射
-        self.prototype_mapping.clear()
-        for idx, proto_idx in enumerate(prototype_indices):
-            if proto_idx not in self.prototype_mapping:
-                self.prototype_mapping[proto_idx] = []
-            self.prototype_mapping[proto_idx].append(idx)
-        
-        # 打印统计信息
-        print("[CLIENT] 数据分布统计:")
-        for proto_idx in sorted(self.prototype_mapping.keys()):
-            count = len(self.prototype_mapping[proto_idx])
-            percentage = count / len(self.data_processor.behavior_strings) * 100
-            label = self.prototype_labels[proto_idx] if proto_idx < len(self.prototype_labels) else f"原型{proto_idx}"
-            print(f"  {label}: {count} 条数据 ({percentage:.1f}%)")
-    
     def send_status_update(self, status: str, progress: Optional[float] = None) -> bool:
         """向服务器发送状态更新"""
         # 更新当前状态，以便心跳线程可以发送正确的状态
@@ -468,39 +405,6 @@ class CommunicationModule:
             print(f"[CLIENT] 状态更新失败: {e}")
             return False
 
-    def send_local_prototypes(self) -> bool:
-        """发送本地聚类中心到服务器"""
-        print("[CLIENT] 发送本地聚类中心到服务器...")
-        
-        # 获取本地聚类中心
-        state_prototypes_list, action_prototypes_list = self.data_processor.get_local_prototypes()
-        
-        # 合并状态和动作原型
-        all_local_prototypes = state_prototypes_list + action_prototypes_list
-        
-        if not all_local_prototypes:
-            print("[CLIENT] 没有本地聚类中心可以发送")
-            return False
-        
-        try:
-            # 发送原型数据 - 直接发送列表而不是字典
-            response = requests.post(
-                f"{self.server_url}/api/client/prototypes?client_id={self.client_id}",
-                json=all_local_prototypes,  # 直接发送原型列表
-                timeout=60  # 增加超时时间
-            )
-            
-            if response.status_code == 200:
-                data = response.json()
-                print(f"[CLIENT] 聚类中心发送成功: {data}")
-                return True
-            else:
-                print(f"[CLIENT] 聚类中心发送失败: {response.status_code} - {response.text}")
-                return False
-        except Exception as e:
-            print(f"[CLIENT] 发送聚类中心异常: {e}")
-            return False
-    
     def check_readiness(self):
         """检查客户端就位状态"""
         print(f"[CLIENT] 等待服务器发起就位检查...")
@@ -578,11 +482,8 @@ class CommunicationModule:
         print("[CLIENT] 提交模型更新...")
         
         for proto_id, model in local_models.items():
-            if proto_id not in self.prototype_mapping:
-                print(f"[CLIENT] 原型 {proto_id} 没有分配数据，跳过提交")
-                continue
-                
-            data_size = len(self.prototype_mapping[proto_id])
+            # 在分布式训练中，不再使用原型映射，需要从实际训练数据获取数据量
+            data_size = 0  # TODO: 从训练数据获取实际数据量
             
             # 获取模型状态 - 现在模型的get_state_dict方法已确保返回可序列化类型
             state_dict = model.get_state_dict()

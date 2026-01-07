@@ -18,9 +18,9 @@ from core import FederatedServerCore
 
 
 class FederatedServerAPI:
-    def __init__(self, n_prototypes=5):
-        self.app = FastAPI(title="联邦学习服务器", version="1.0")
-        self.core = FederatedServerCore(n_prototypes=n_prototypes)
+    def __init__(self):
+        self.app = FastAPI(title="分布式训练服务器", version="1.0")
+        self.core = FederatedServerCore()
         
         # 添加启动和关闭事件处理器
         @self.app.on_event("startup")
@@ -37,11 +37,10 @@ class FederatedServerAPI:
         @self.app.get("/")
         async def root():
             return {
-                "service": "联邦学习服务器",
+                "service": "分布式训练服务器",
                 "status": "运行中",
                 "client_count": len(self.core.client_registry),
-                "training_queue_size": len(self.core.training_queue),
-                "prototypes_ready": self.core.global_prototypes is not None
+                "training_queue_size": len(self.core.training_queue)
             }
         
         @self.app.post("/api/client/register")
@@ -89,8 +88,6 @@ class FederatedServerAPI:
                     "status": "training_start",
                     "message": "训练已开始，请开始本地训练",
                     "training_info": {
-                        "prototypes": self.core.global_prototypes.tolist() if self.core.global_prototypes is not None else None,
-                        "prototype_labels": self.core.prototype_labels,
                         "model_hash": self.core.embedding_model_hash
                     }
                 }

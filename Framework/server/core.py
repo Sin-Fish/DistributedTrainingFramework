@@ -24,21 +24,17 @@ from models import ModelUpdate, ClientStatus
 
 
 class FederatedServerCore:
-    def __init__(self, n_prototypes=5):
-        self.n_prototypes = n_prototypes
-        
+    def __init__(self):
         # 状态管理
         self.client_registry: Dict[str, Dict] = {}  # 客户端注册表
         self.training_queue: deque = deque()  # 训练队列
         self.status_check_interval = 60  # 状态检查间隔(秒)
         
-        # 联邦学习状态
-        self.global_prototypes: Optional[np.ndarray] = None  # 全局原型向量 [n_prototypes, embedding_dim]
-        self.prototype_labels: List[str] = []  # 原型标签
-        self.global_models: Dict[int, SimpleLSTM] = {}  # 全局模型 {prototype_id: model}
-        self.model_updates: Dict[int, List[Dict]] = defaultdict(list)  # 模型更新池
+        # 分布式训练状态
+        self.global_model = None  # 全局模型（分布式训练中通常只有一个模型）
+        self.model_updates: List[Dict] = []  # 模型更新池（存储所有客户端的更新）
         
-        # 嵌入模型
+        # 嵌入模型（保留用于后续扩展，分布式训练可能不需要）
         self.embedding_model = None
         self.embedding_model_hash = None
         self.embedding_dim = 384
@@ -47,14 +43,8 @@ class FederatedServerCore:
         self.training_start_events: Dict[str, asyncio.Event] = {}  # 用于跟踪客户端训练开始事件
         self.readiness_check_events: Dict[str, asyncio.Event] = {}  # 用于跟踪客户端就位检查事件
         
-        # 存储客户端聚类中心
-        self.client_prototypes: Dict[str, np.ndarray] = {}  # 存储客户端发回的聚类中心
-        self.pending_clients_for_aggregation: set = set()  # 等待聚合的客户端
-        
         # 跟踪客户端训练完成状态
-        self.client_finished_prototypes: Dict[str, set] = defaultdict(set)  # 跟踪每个客户端已完成的原型
         self.client_training_status: Dict[str, str] = {}  # 跟踪客户端当前状态（training/finished等）
-        self.client_expected_prototypes_count: Dict[str, int] = {}  # 记录每个客户端应该完成的原型数量
         
         # 跟踪已标记为离线的客户端，避免重复打印
         self.offline_clients: set = set()
@@ -209,11 +199,6 @@ class FederatedServerCore:
                     }
                 )
             
-            # 接收并存储客户端聚类中心（如果提供）
-            if hasattr(req, 'prototypes') and req.prototypes is not None:
-                self.client_prototypes[client_id] = np.array(req.prototypes)
-                print(f"[SERVER] 已接收客户端 {client_id} 的聚类中心: {len(req.prototypes)} 个")
-            
             return {"status": "updated", "client_id": client_id}
         
         # 新客户端注册
@@ -257,15 +242,9 @@ class FederatedServerCore:
                     "status": "warning",
                     "message": "数据量较少，可能影响训练效果",
                     "client_id": client_id,
-                    "model_hash": self.embedding_model_hash,
-                    "n_prototypes": self.n_prototypes
+                    "model_hash": self.embedding_model_hash
                 }
             )
-        
-        # 接收并存储客户端聚类中心（如果提供）
-        if hasattr(req, 'prototypes') and req.prototypes is not None:
-            self.client_prototypes[client_id] = np.array(req.prototypes)
-            print(f"[SERVER] 已接收客户端 {client_id} 的聚类中心: {len(req.prototypes)} 个")
         
         # 自动加入训练队列（根据你的策略可调整）
         if not client_info["in_queue"]:
@@ -277,8 +256,7 @@ class FederatedServerCore:
             "status": "registered", 
             "client_id": client_id, 
             "queue_position": len(self.training_queue),
-            "model_hash": self.embedding_model_hash,
-            "n_prototypes": self.n_prototypes
+            "model_hash": self.embedding_model_hash
         }
     
     async def handle_status_update(self, status_update: ClientStatus):
@@ -311,66 +289,22 @@ class FederatedServerCore:
     
     async def check_all_clients_finished(self):
         """检查是否所有客户端都已完成训练和模型上传，如果是则触发聚合"""
-        # 获取所有曾经上传过原型的客户端
-        clients_with_prototypes = set(self.client_expected_prototypes_count.keys())
+        # 检查是否所有注册的客户端都处于完成或离线状态
+        all_registered_clients = set(self.client_registry.keys())
+        active_clients = set()  # 仍在训练或活动中的客户端
         
-        # 检查这些客户端是否都完成了相应数量的模型上传
-        all_clients_finished = True
-        unfinished_clients = []
+        for client_id in all_registered_clients:
+            client_status = self.client_registry[client_id].get("status", "unknown")
+            # 如果客户端状态不是finished或offline，则认为仍在活动
+            if client_status not in ["finished", "offline", "interrupted"]:
+                active_clients.add(client_id)
         
-        for client_id in clients_with_prototypes:
-            expected_count = self.client_expected_prototypes_count[client_id]
-            actual_uploaded = len(self.client_finished_prototypes[client_id])
-            
-            if actual_uploaded < expected_count:
-                all_clients_finished = False
-                unfinished_clients.append(f"{client_id} ({actual_uploaded}/{expected_count})")
-        
-        if all_clients_finished and len(clients_with_prototypes) > 0:
-            print(f"[SERVER] 所有 {len(clients_with_prototypes)} 个客户端已完成训练和模型上传，准备聚合")
-            # 检查是否每个原型都有至少一个更新
-            all_prototypes_have_updates = True
-            for pid in range(self.n_prototypes):
-                if len(self.model_updates[pid]) == 0:
-                    print(f"[SERVER] 原型 {pid} 还没有收到任何更新，无法聚合")
-                    all_prototypes_have_updates = False
-                    break
-            
-            if all_prototypes_have_updates:
-                print("[SERVER] 所有原型都有更新，开始聚合")
-                await self.perform_federated_averaging()
-            else:
-                print("[SERVER] 某些原型缺少更新，无法聚合")
-        else:
-            # 检查是否所有注册的客户端都处于完成或离线状态
-            all_registered_clients = set(self.client_registry.keys())
-            active_clients = set()  # 仍在训练或活动中的客户端
-            
-            for client_id in all_registered_clients:
-                client_status = self.client_registry[client_id].get("status", "unknown")
-                # 如果客户端状态不是finished或offline，则认为仍在活动
-                if client_status not in ["finished", "offline", "interrupted"]:
-                    active_clients.add(client_id)
-            
-            # 如果没有活动的客户端，开始聚合
-            if len(active_clients) == 0 and len(self.model_updates) > 0:
-                print(f"[SERVER] 所有注册客户端都已完成或离线，开始聚合，共 {len(clients_with_prototypes)} 个客户端参与")
-                
-                # 检查是否每个原型都有至少一个更新
-                all_prototypes_have_updates = True
-                for pid in range(self.n_prototypes):
-                    if len(self.model_updates[pid]) == 0:
-                        print(f"[SERVER] 原型 {pid} 还没有收到任何更新")
-                    
-                if any(len(self.model_updates[pid]) > 0 for pid in range(self.n_prototypes)):
-                    print("[SERVER] 部分原型有更新，开始聚合")
-                    await self.perform_federated_averaging()
-                else:
-                    print("[SERVER] 没有任何原型有更新，无法聚合")
-            elif not all_clients_finished:
-                print(f"[SERVER] 尚有客户端未完成模型上传: {', '.join(unfinished_clients)}")
-                print(f"[SERVER] 活跃客户端: {list(active_clients)}")
-                print(f"[SERVER] 继续等待...")
+        # 如果没有活动的客户端且收到更新，开始聚合
+        if len(active_clients) == 0 and len(self.model_updates) > 0:
+            print(f"[SERVER] 所有客户端都已完成或离线，开始聚合，收到 {len(self.model_updates)} 个模型更新")
+            await self.perform_federated_averaging()
+        elif len(active_clients) > 0:
+            print(f"[SERVER] 尚有 {len(active_clients)} 个活跃客户端，继续等待...")
     
     async def handle_data_collection(self, submission):
         """处理数据征收请求"""
@@ -388,71 +322,6 @@ class FederatedServerCore:
         
         return {"status": "collected", "action_count": len(submission.high_freq_actions)}
     
-    async def generate_global_prototypes(self):
-        """生成全局行为原型 - 旧方法，现在只在没有客户端聚类中心时使用"""
-        print("[SERVER] 开始生成全局行为原型...")
-        
-        # 收集所有高频行为数据
-        all_samples = []
-        for client_id in self.training_queue:
-            if "high_freq_data" in self.client_registry[client_id]:
-                all_samples.extend(self.client_registry[client_id]["high_freq_data"])
-        
-        if len(all_samples) < self.n_prototypes:
-            print(f"[SERVER] 警告: 样本数({len(all_samples)})少于原型数({self.n_prototypes})")
-            return {"status": "insufficient_data"}
-        
-        # 确保嵌入模型已加载
-        if self.embedding_model is None:
-            print("[SERVER] 错误：嵌入模型未加载")
-            return {"status": "model_not_loaded"}
-        
-        # 转换为向量
-        print(f"[SERVER] 正在嵌入 {len(all_samples)} 个行为样本...")
-        embeddings = self.embedding_model.encode(all_samples, show_progress_bar=False)
-        
-        # K-Means聚类生成原型
-        print(f"[SERVER] 正在聚类生成 {self.n_prototypes} 个全局原型...")
-        from sklearn.cluster import KMeans
-        from collections import Counter
-        kmeans = KMeans(n_clusters=self.n_prototypes, random_state=42, n_init=10)
-        cluster_labels = kmeans.fit_predict(embeddings)
-        
-        # 保存原型
-        self.global_prototypes = kmeans.cluster_centers_
-        
-        # 为每个原型生成描述性标签
-        self.prototype_labels = []
-        for i in range(self.n_prototypes):
-            # 找到该簇的样本
-            cluster_samples = [all_samples[j] for j in range(len(all_samples)) 
-                             if cluster_labels[j] == i]
-            # 取前3个最常见的词汇作为标签
-            if cluster_samples:
-                words = " ".join(cluster_samples[:5]).replace("_", " ").split()
-                common_words = Counter(words).most_common(3)
-                label = f"原型{i}: " + ", ".join([word for word, _ in common_words])
-            else:
-                label = f"原型{i}"
-            self.prototype_labels.append(label)
-        
-        print(f"[SERVER] 全局原型生成完成!")
-        
-        # 初始化全局模型
-        self.initialize_global_models()
-        
-        return {
-            "status": "prototypes_generated",
-            "prototype_count": self.n_prototypes,
-            "labels": self.prototype_labels
-        }
-    
-    def initialize_global_models(self):
-        """为每个原型初始化一个全局LSTM模型"""
-        for proto_id in range(self.n_prototypes):
-            model = SimpleLSTM()
-            self.global_models[proto_id] = model
-        print(f"[SERVER] 已初始化 {self.n_prototypes} 个全局模型")
     
     async def initiate_training(self):
         """启动联邦训练"""
@@ -508,34 +377,6 @@ class FederatedServerCore:
             "client_count": len(ready_clients),
             "training_info": training_info
         }
-    
-    async def aggregate_client_prototypes(self):
-        """聚合客户端发回的聚类中心，重新进行聚类"""
-        print("[SERVER] 开始聚合客户端聚类中心...")
-        
-        # 收集所有在训练队列中的客户端的聚类中心
-        all_client_prototypes = []
-        for client_id, prototypes in self.client_prototypes.items():
-            if client_id in self.training_queue:
-                all_client_prototypes.extend(prototypes)
-        
-        if len(all_client_prototypes) == 0:
-            print("[SERVER] 没有收集到任何客户端聚类中心")
-            return
-        
-        print(f"[SERVER] 收集到 {len(all_client_prototypes)} 个客户端聚类中心")
-        
-        # 使用K-Means重新聚类，得到新的全局原型
-        from sklearn.cluster import KMeans
-        kmeans = KMeans(n_clusters=self.n_prototypes, random_state=42, n_init=10)
-        kmeans.fit(all_client_prototypes)
-        
-        # 更新全局原型为中心点
-        self.global_prototypes = kmeans.cluster_centers_
-        print(f"[SERVER] 重新聚类完成，更新了 {self.n_prototypes} 个全局原型")
-        
-        # 为每个原型生成描述性标签
-        self.prototype_labels = [f"原型{i}: 聚类中心" for i in range(self.n_prototypes)]
     
     async def check_client_readiness(self) -> List[str]:
         """检查客户端就位状态"""
@@ -610,141 +451,70 @@ class FederatedServerCore:
     async def handle_model_update(self, update: ModelUpdate):
         """处理模型更新"""
         client_id = update.client_id
-        prototype_id = update.prototype_id
         
         if client_id not in self.client_registry:
             raise HTTPException(status_code=404, detail="客户端未注册")
         
-        # 验证原型ID是否在有效范围内
-        if prototype_id >= self.n_prototypes:
-            raise HTTPException(status_code=400, detail="原型ID超出范围")
-        
-        # 保存模型更新
-        self.model_updates[prototype_id].append({
+        # 保存模型更新（分布式训练中不再区分原型，只有一个模型）
+        self.model_updates.append({
             "client_id": client_id,
             "model_state_dict": update.model_state_dict,
             "data_size": update.data_size,
             "metadata": update.metadata
         })
         
-        # 记录客户端已完成的原型
-        self.client_finished_prototypes[client_id].add(prototype_id)
+        print(f"[SERVER] 收到客户端 {client_id} 的模型更新，数据量: {update.data_size}")
+        print(f"[SERVER] 当前已收到 {len(self.model_updates)} 个模型更新")
         
-        print(f"[SERVER] 收到客户端 {client_id} 原型 {prototype_id} 的模型更新，数据量: {update.data_size}")
-        
-        # 打印当前模型更新状态
-        print("[SERVER] 当前模型更新状态:")
-        for pid in range(self.n_prototypes):
-            count = len(self.model_updates[pid])
-            print(f"  原型 {pid}: {count} 个更新")
-        
-        return {"status": "received", "update_id": f"{client_id}_{prototype_id}"}
+        return {"status": "received", "update_id": client_id}
     
-    async def receive_client_prototypes(self, client_id: str, prototypes: List[List[float]]):
-        """接收客户端发回的聚类中心"""
-        print(f"[SERVER] 收到客户端 {client_id} 的聚类中心，数量: {len(prototypes)}")
-        
-        # 验证客户端是否已注册
-        if client_id not in self.client_registry:
-            return {"status": "error", "message": "客户端未注册"}
-        
-        # 将聚类中心存储到字典中
-        self.client_prototypes[client_id] = np.array(prototypes)
-        
-        # 记录该客户端应该完成的原型数量
-        self.client_expected_prototypes_count[client_id] = len(prototypes)
-        
-        # 确保客户端在训练队列中
-        if client_id not in self.training_queue:
-            self.training_queue.append(client_id)
-            self.client_registry[client_id]["in_queue"] = True
-        
-        return {
-            "status": "received",
-            "message": f"成功接收客户端 {client_id} 的 {len(prototypes)} 个聚类中心",
-            "client_id": client_id
-        }
     
     async def perform_federated_averaging(self):
-        """执行联邦平均"""
-        print("[SERVER] 执行联邦平均...")
+        """执行分布式训练的模型聚合（加权平均）"""
+        print("[SERVER] 执行模型聚合...")
         
         if not self.model_updates:
             print("[SERVER] 没有模型更新可用于聚合")
             return {"status": "no_updates"}
         
-        # 修复：遍历实际存在的原型ID，而不是range(self.n_prototypes)
-        for prototype_id in list(self.model_updates.keys()):
-            updates = self.model_updates[prototype_id]
-            if not updates:
-                continue
+        # 获取第一个更新的模型状态作为基准
+        base_state = self.model_updates[0]["model_state_dict"]
+        
+        # 创建平均状态字典
+        avg_state = {}
+        for key in base_state:
+            # 计算加权平均
+            weighted_sum = None
+            total_weight = 0
             
-            # 获取第一个更新的模型状态作为基准
-            base_state = updates[0]["model_state_dict"]
+            for update in self.model_updates:
+                weight = update["data_size"]  # 使用数据量作为权重
+                value = np.array(update["model_state_dict"][key])
+                
+                if weighted_sum is None:
+                    weighted_sum = value * weight
+                else:
+                    weighted_sum += value * weight
+                
+                total_weight += weight
             
-            # 创建平均状态字典
-            avg_state = {}
-            for key in base_state:
-                # 计算加权平均
-                weighted_sum = None
-                total_weight = 0
-                
-                for update in updates:
-                    weight = update["data_size"]  # 使用数据量作为权重
-                    value = np.array(update["model_state_dict"][key])
-                    
-                    if weighted_sum is None:
-                        weighted_sum = value * weight
-                    else:
-                        weighted_sum += value * weight
-                    
-                    total_weight += weight
-                
-                avg_state[key] = weighted_sum / total_weight
-            
-            # 确保全局模型存在，如果不存在则根据客户端模型的参数创建
-            if prototype_id not in self.global_models:
-                print(f"[SERVER] 为原型 {prototype_id} 初始化全局模型")
-                
-                # 从第一个模型更新中推断正确的模型参数
-                first_update_state = updates[0]["model_state_dict"]
-                
-                # 从状态字典中推断模型参数（现在是列表格式）
-                # 转换为numpy数组以获取形状信息
-                fc_weight_array = np.array(first_update_state['fc.weight'])
-                output_size = fc_weight_array.shape[0]  # 输出维度
-                hidden_size = fc_weight_array.shape[1]  # 隐藏层维度
-                
-                lstm_ih_weight_array = np.array(first_update_state['lstm.weight_ih_l0'])
-                input_size = lstm_ih_weight_array.shape[1]  # 输入维度
-                
-                # 创建具有正确参数的模型
-                self.global_models[prototype_id] = SimpleLSTM(
-                    input_size=input_size,
-                    hidden_size=hidden_size,
-                    output_size=output_size
-                )
-            
-            # 更新全局模型
-            self.global_models[prototype_id].load_state_dict(avg_state)
+            avg_state[key] = weighted_sum / total_weight
+        
+        # 保存聚合后的模型状态（TODO: 需要根据实际模型类型创建和加载）
+        # self.global_model.load_state_dict(avg_state)
         
         # 清空模型更新
+        update_count = len(self.model_updates)
         self.model_updates.clear()
-        print(f"[SERVER] 联邦平均完成，聚合了 {len(self.global_models)} 个原型的模型")
+        
+        print(f"[SERVER] 模型聚合完成，聚合了 {update_count} 个客户端的模型更新")
         
         # 保存聚合后的模型
         self.save_aggregated_models()
         
-        # 重置客户端完成状态，为下一轮训练做准备
-        self.client_finished_prototypes.clear()
-        
-        # 测试聚合模型
-        await self.test_aggregated_models()
-        
         return {
             "status": "aggregated",
-            "aggregated_prototypes": len(self.global_models),
-            "model_updates_count": sum(len(updates) for updates in self.model_updates.values())
+            "model_updates_count": update_count
         }
     
     def save_aggregated_models(self):
