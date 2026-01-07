@@ -92,15 +92,16 @@ class ITrainingStrategy(ABC):
     
     @abstractmethod
     def train_step(self, model: nn.Module, batch: Any, device: torch.device, 
-                   config: Dict[str, Any]) -> Dict[str, float]:
+                   config: Dict[str, Any], optimizer: Optional[torch.optim.Optimizer] = None) -> Dict[str, float]:
         """
-        执行一个训练步骤
+        执行一个训练步骤（包括前向传播、反向传播和参数更新）
         
         Args:
             model: 模型实例
             batch: 批次数据
             device: 训练设备
             config: 训练配置
+            optimizer: 优化器实例（可选，如果提供则执行参数更新）
             
         Returns:
             包含 loss 和 metrics 的字典

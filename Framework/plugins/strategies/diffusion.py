@@ -21,7 +21,7 @@ except ImportError:
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from typing import Dict, Any, Callable
+from typing import Dict, Any, Callable, Optional
 
 
 def linear_beta_schedule(timesteps: int, start: float = 1e-4, end: float = 0.02, device: torch.device = None):
@@ -77,12 +77,21 @@ class DiffusionTrainingStrategy(ITrainingStrategy):
     """扩散模型训练策略"""
     
     def train_step(self, model: nn.Module, batch: Any, device: torch.device, 
-                   config: Dict[str, Any]) -> Dict[str, float]:
-        """执行一个训练步骤"""
+                   config: Dict[str, Any], optimizer: Optional[torch.optim.Optimizer] = None) -> Dict[str, float]:
+        """执行一个训练步骤（包括前向传播、反向传播和参数更新）"""
         # 获取训练配置
         timesteps = config.get("timesteps", 1000)
+        if isinstance(timesteps, str):
+            timesteps = int(timesteps)
+        elif not isinstance(timesteps, int):
+            timesteps = int(timesteps)
+        
         loss_type = config.get("loss_type", "mse_l1")
         l1_weight = config.get("l1_weight", 0.1)
+        if isinstance(l1_weight, str):
+            l1_weight = float(l1_weight)
+        elif not isinstance(l1_weight, (int, float)):
+            l1_weight = float(l1_weight)
         
         # 将批次数据移到设备上
         x = batch[0].to(device) if isinstance(batch, (list, tuple)) else batch.to(device)
@@ -109,11 +118,17 @@ class DiffusionTrainingStrategy(ITrainingStrategy):
         else:
             loss = F.mse_loss(predicted_noise, noise)
         
-        # 计算其他指标
+        # 执行反向传播和参数更新
+        if optimizer is not None:
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+        
+        # 计算其他指标（在反向传播之后，避免重复计算）
         metrics = {
             "loss": loss.item(),
-            "mse_loss": F.mse_loss(predicted_noise, noise).item(),
-            "l1_loss": F.l1_loss(predicted_noise, noise).item()
+            "mse_loss": F.mse_loss(predicted_noise.detach(), noise).item(),
+            "l1_loss": F.l1_loss(predicted_noise.detach(), noise).item()
         }
         
         return metrics
@@ -123,10 +138,25 @@ class DiffusionTrainingStrategy(ITrainingStrategy):
         if noise is None:
             noise = torch.randn_like(x_0)
         
-        # 简化的扩散过程（实际实现会更复杂）
-        # 这里只是一个示例实现
-        sqrt_alpha_t = torch.sqrt(1 - t / timesteps)
-        sqrt_one_minus_alpha_t = torch.sqrt(t / timesteps)
+        # 确保 timesteps 是标量
+        if isinstance(timesteps, torch.Tensor):
+            timesteps = timesteps.item() if timesteps.numel() == 1 else int(timesteps.max().item())
+        timesteps = float(timesteps)
+        
+        # 将 t 转换为浮点数并归一化到 [0, 1]
+        t_float = t.float() / timesteps
+        
+        # 计算 alpha_t 和 1 - alpha_t（简化的线性调度）
+        # 这里使用简化的扩散过程
+        sqrt_alpha_t = torch.sqrt(1 - t_float)
+        sqrt_one_minus_alpha_t = torch.sqrt(t_float)
+        
+        # 调整形状以便正确广播
+        # x_0 的形状通常是 (batch_size, channels, height, width)
+        # 需要将 sqrt_alpha_t 调整为 (batch_size, 1, 1, 1, ...) 以便广播
+        while len(sqrt_alpha_t.shape) < len(x_0.shape):
+            sqrt_alpha_t = sqrt_alpha_t.unsqueeze(-1)
+            sqrt_one_minus_alpha_t = sqrt_one_minus_alpha_t.unsqueeze(-1)
         
         return sqrt_alpha_t * x_0 + sqrt_one_minus_alpha_t * noise
     
@@ -135,6 +165,35 @@ class DiffusionTrainingStrategy(ITrainingStrategy):
         optimizer_type = config.get("optimizer", "AdamW")
         learning_rate = config.get("learning_rate", 2e-4)
         weight_decay = config.get("weight_decay", 1e-4)
+        
+        # 确保 learning_rate 和 weight_decay 是数值类型
+        # 处理 YAML 可能将科学计数法解析为字符串的情况
+        if isinstance(learning_rate, str):
+            try:
+                learning_rate = float(learning_rate)
+            except ValueError:
+                # 如果无法转换，使用默认值
+                learning_rate = 2e-4
+                print(f"[WARNING] 无法解析 learning_rate，使用默认值: {learning_rate}")
+        elif not isinstance(learning_rate, (int, float)):
+            try:
+                learning_rate = float(learning_rate)
+            except (ValueError, TypeError):
+                learning_rate = 2e-4
+                print(f"[WARNING] learning_rate 类型错误，使用默认值: {learning_rate}")
+        
+        if isinstance(weight_decay, str):
+            try:
+                weight_decay = float(weight_decay)
+            except ValueError:
+                weight_decay = 1e-4
+                print(f"[WARNING] 无法解析 weight_decay，使用默认值: {weight_decay}")
+        elif not isinstance(weight_decay, (int, float)):
+            try:
+                weight_decay = float(weight_decay)
+            except (ValueError, TypeError):
+                weight_decay = 1e-4
+                print(f"[WARNING] weight_decay 类型错误，使用默认值: {weight_decay}")
         
         if optimizer_type == "AdamW":
             return torch.optim.AdamW(
