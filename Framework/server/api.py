@@ -10,8 +10,8 @@ from pydantic import BaseModel
 import numpy as np
 import requests
 
-from models import ClientRegister, ClientStatus, DataSubmission, ModelUpdate
-from core import DistributedServerCore
+from .models import ClientRegister, ClientStatus, DataSubmission, ModelUpdate
+from .core import DistributedServerCore
 
 
 class DistributedServerAPI:

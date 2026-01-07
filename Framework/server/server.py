@@ -1,6 +1,7 @@
 import asyncio
 import argparse
-from api import DistributedServerAPI
+import uvicorn
+from .api import DistributedServerAPI
 
 # ==================== 启动服务器 ====================
 def start_server(host="0.0.0.0", port=8000, config_path: str = None):
@@ -30,7 +31,6 @@ def start_server(host="0.0.0.0", port=8000, config_path: str = None):
     """)
     
     # 启动FastAPI服务器
-    import uvicorn
     print(">>> 即将启动 uvicorn <<<", flush=True)
     uvicorn.run(
         server.app, 

@@ -13,7 +13,7 @@ from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse
 
 # 机器学习相关导入（延迟导入）
-from models import ModelUpdate, ClientStatus
+from .models import ModelUpdate, ClientStatus
 import sys
 import os
 from pathlib import Path
@@ -66,6 +66,46 @@ class DistributedServerCore:
         
         # 状态监控任务 - 将在 start() 中启动
         self.monitor_task: Optional[asyncio.Task] = None
+
+    def load_config(self, config_path: Optional[str] = None, config_dict: Optional[Dict] = None):
+        """
+        加载配置
+        
+        Args:
+            config_path: 配置文件路径（YAML格式）
+            config_dict: 配置字典（如果提供，将使用此配置）
+        """
+        try:
+            from Framework.common.config_loader import ConfigLoader
+        except ImportError:
+            from common.config_loader import ConfigLoader
+        
+        if config_dict is not None:
+            self.config = config_dict
+        elif config_path:
+            self.config = ConfigLoader.load_from_file(config_path)
+        else:
+            # 尝试从默认路径加载
+            default_config_path = os.path.join(
+                os.path.dirname(__file__), "..", "..", "config", "config.yaml"
+            )
+            if os.path.exists(default_config_path):
+                self.config = ConfigLoader.load_from_file(default_config_path)
+                print(f"[CORE] 从默认路径加载配置: {default_config_path}")
+            else:
+                # 使用环境变量或默认配置
+                env_config = ConfigLoader.load_from_env()
+                if env_config:
+                    self.config = env_config
+                else:
+                    # 使用默认配置
+                    self.config = self._get_default_config()
+                    print("[CORE] 使用默认配置")
+        
+        # 初始化插件管理器
+        self.plugin_manager = ServerPluginManager(self.config)
+        
+        print("[CORE] 配置加载完成")
 
     # ==================== 核心业务逻辑 ====================
     async def handle_client_register(self, req):
