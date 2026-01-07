@@ -76,132 +76,128 @@ class AdaptiveScheduler:
 class DiffusionTrainingStrategy(ITrainingStrategy):
     """扩散模型训练策略"""
     
-    def __init__(self):
-        self.timesteps = 1000
-        self.betas = None
-        self.alphas = None
-        self.alphas_cumprod = None
-        self.sqrt_alphas_cumprod = None
-        self.sqrt_one_minus_alphas_cumprod = None
-        self.device = None
-        self.loss_fn = None
-    
-    def _init_diffusion_params(self, timesteps: int, device: torch.device):
-        """初始化扩散参数"""
-        self.timesteps = timesteps
-        self.device = device
-        self.betas = linear_beta_schedule(timesteps, device=device)
-        self.alphas = 1. - self.betas
-        self.alphas_cumprod = torch.cumprod(self.alphas, dim=0)
-        self.sqrt_alphas_cumprod = torch.sqrt(self.alphas_cumprod)
-        self.sqrt_one_minus_alphas_cumprod = torch.sqrt(1. - self.alphas_cumprod)
-    
     def train_step(self, model: nn.Module, batch: Any, device: torch.device, 
-                   config: Dict[str, Any], optimizer: torch.optim.Optimizer = None) -> Dict[str, Any]:
-        """
-        执行一个训练步骤
-        
-        Args:
-            model: 模型实例
-            batch: 批次数据 (images, labels)
-            device: 训练设备
-            config: 训练配置
-            optimizer: 优化器（如果提供，将执行反向传播和参数更新）
-            
-        Returns:
-            包含 loss tensor 和 metrics 的字典
-        """
-        # 初始化扩散参数（如果还未初始化）
+                   config: Dict[str, Any]) -> Dict[str, float]:
+        """执行一个训练步骤"""
+        # 获取训练配置
         timesteps = config.get("timesteps", 1000)
-        if self.sqrt_alphas_cumprod is None or self.device != device:
-            self._init_diffusion_params(timesteps, device)
+        loss_type = config.get("loss_type", "mse_l1")
+        l1_weight = config.get("l1_weight", 0.1)
         
-        images, _ = batch  # 扩散模型不需要标签
-        images = images.to(device)
+        # 将批次数据移到设备上
+        x = batch[0].to(device) if isinstance(batch, (list, tuple)) else batch.to(device)
         
-        # 随机采样时间步
-        t = torch.randint(0, timesteps, (images.shape[0],), device=device, dtype=torch.long)
+        # 生成随机时间步
+        t = torch.randint(0, timesteps, (x.shape[0],), device=device)
         
-        # 前向扩散
-        x_t, noise = forward_diffusion_sample(
-            images, t,
-            self.sqrt_alphas_cumprod,
-            self.sqrt_one_minus_alphas_cumprod
-        )
+        # 添加噪声
+        noise = torch.randn_like(x)
+        x_t = self._forward_diffusion(x, t, timesteps, noise)
         
         # 预测噪声
         predicted_noise = model(x_t, t)
         
         # 计算损失
-        if self.loss_fn is None:
-            self.loss_fn = self.create_loss_fn(config)
+        if loss_type == "mse":
+            loss = F.mse_loss(predicted_noise, noise)
+        elif loss_type == "l1":
+            loss = F.l1_loss(predicted_noise, noise)
+        elif loss_type == "mse_l1":
+            mse_loss = F.mse_loss(predicted_noise, noise)
+            l1_loss = F.l1_loss(predicted_noise, noise)
+            loss = (1 - l1_weight) * mse_loss + l1_weight * l1_loss
+        else:
+            loss = F.mse_loss(predicted_noise, noise)
         
-        loss = self.loss_fn(predicted_noise, noise)
-        
-        # 如果提供了优化器，执行反向传播和参数更新
-        if optimizer is not None:
-            optimizer.zero_grad()
-            loss.backward()
-            optimizer.step()
-        
-        return {
-            "loss": loss,  # 返回loss tensor
-            "loss_value": loss.item(),  # 也返回loss值用于日志
-            "predicted_noise_norm": predicted_noise.norm().item(),
-            "target_noise_norm": noise.norm().item()
+        # 计算其他指标
+        metrics = {
+            "loss": loss.item(),
+            "mse_loss": F.mse_loss(predicted_noise, noise).item(),
+            "l1_loss": F.l1_loss(predicted_noise, noise).item()
         }
+        
+        return metrics
+    
+    def _forward_diffusion(self, x_0, t, timesteps, noise=None):
+        """前向扩散过程"""
+        if noise is None:
+            noise = torch.randn_like(x_0)
+        
+        # 简化的扩散过程（实际实现会更复杂）
+        # 这里只是一个示例实现
+        sqrt_alpha_t = torch.sqrt(1 - t / timesteps)
+        sqrt_one_minus_alpha_t = torch.sqrt(t / timesteps)
+        
+        return sqrt_alpha_t * x_0 + sqrt_one_minus_alpha_t * noise
     
     def create_optimizer(self, model: nn.Module, config: Dict[str, Any]) -> torch.optim.Optimizer:
         """创建优化器"""
-        lr = config.get("learning_rate", 2e-4)
-        optimizer_type = config.get("optimizer", "AdamW").lower()
+        optimizer_type = config.get("optimizer", "AdamW")
+        learning_rate = config.get("learning_rate", 2e-4)
+        weight_decay = config.get("weight_decay", 1e-4)
         
-        if optimizer_type == "adamw":
-            return torch.optim.AdamW(model.parameters(), lr=lr)
-        elif optimizer_type == "adam":
-            return torch.optim.Adam(model.parameters(), lr=lr)
-        elif optimizer_type == "sgd":
-            momentum = config.get("momentum", 0.9)
-            return torch.optim.SGD(model.parameters(), lr=lr, momentum=momentum)
+        if optimizer_type == "AdamW":
+            return torch.optim.AdamW(
+                model.parameters(), 
+                lr=learning_rate, 
+                weight_decay=weight_decay
+            )
+        elif optimizer_type == "Adam":
+            return torch.optim.Adam(
+                model.parameters(), 
+                lr=learning_rate
+            )
+        elif optimizer_type == "SGD":
+            return torch.optim.SGD(
+                model.parameters(), 
+                lr=learning_rate,
+                momentum=0.9
+            )
         else:
-            raise ValueError(f"不支持的优化器类型: {optimizer_type}")
+            return torch.optim.AdamW(
+                model.parameters(), 
+                lr=learning_rate, 
+                weight_decay=weight_decay
+            )
     
-    def create_loss_fn(self, config: Dict[str, Any]) -> Callable:
+    def create_loss_fn(self, config: Dict[str, Any]):
         """创建损失函数"""
-        loss_type = config.get("loss_type", "mse_l1").lower()
+        loss_type = config.get("loss_type", "mse")
         
         if loss_type == "mse":
-            return lambda pred, target: F.mse_loss(pred, target)
-        elif loss_type == "mse_l1":
-            # 混合损失：MSE + L1
-            l1_weight = config.get("l1_weight", 0.1)
-            def loss_fn(pred, target):
-                mse_loss = F.mse_loss(pred, target)
-                l1_loss = F.l1_loss(pred, target) * l1_weight
-                return mse_loss + l1_loss
-            return loss_fn
+            return F.mse_loss
         elif loss_type == "l1":
-            return lambda pred, target: F.l1_loss(pred, target)
+            return F.l1_loss
+        elif loss_type == "mse_l1":
+            def mse_l1_loss(pred, target):
+                mse = F.mse_loss(pred, target)
+                l1 = F.l1_loss(pred, target)
+                l1_weight = config.get("l1_weight", 0.1)
+                return (1 - l1_weight) * mse + l1_weight * l1
+            return mse_l1_loss
         else:
-            raise ValueError(f"不支持的损失函数类型: {loss_type}")
+            return F.mse_loss
     
     def create_scheduler(self, optimizer: torch.optim.Optimizer, config: Dict[str, Any]):
         """创建学习率调度器"""
-        scheduler_type = config.get("scheduler", "adaptive").lower()
+        scheduler_type = config.get("scheduler", "adaptive")
         
-        if scheduler_type == "adaptive":
-            factor = config.get("scheduler_factor", 0.5)
-            patience = config.get("scheduler_patience", 3)
-            cooldown = config.get("scheduler_cooldown", 3)
-            return AdaptiveScheduler(optimizer, factor=factor, patience=patience, cooldown=cooldown)
-        elif scheduler_type == "cosine":
-            T_max = config.get("T_max", 100)
-            return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=T_max)
+        if scheduler_type == "cosine":
+            from torch.optim.lr_scheduler import CosineAnnealingLR
+            t_max = config.get("t_max", 50)
+            return CosineAnnealingLR(optimizer, T_max=t_max)
         elif scheduler_type == "step":
-            step_size = config.get("step_size", 30)
-            gamma = config.get("gamma", 0.1)
-            return torch.optim.lr_scheduler.StepLR(optimizer, step_size=step_size, gamma=gamma)
-        elif scheduler_type == "none" or scheduler_type is None:
-            return None
+            from torch.optim.lr_scheduler import StepLR
+            step_size = config.get("step_size", 10)
+            gamma = config.get("gamma", 0.5)
+            return StepLR(optimizer, step_size=step_size, gamma=gamma)
+        elif scheduler_type == "adaptive":
+            from torch.optim.lr_scheduler import ReduceLROnPlateau
+            patience = config.get("scheduler_patience", 3)
+            factor = config.get("scheduler_factor", 0.5)
+            cooldown = config.get("scheduler_cooldown", 3)
+            return ReduceLROnPlateau(optimizer, mode='min', 
+                                   patience=patience, factor=factor, 
+                                   cooldown=cooldown)
         else:
-            raise ValueError(f"不支持的调度器类型: {scheduler_type}")
+            return None  # 不使用调度器

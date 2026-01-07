@@ -26,20 +26,23 @@ print("测试插件系统加载")
 print("=" * 60)
 
 try:
+    # 确保插件加载器已初始化
     from common.plugin_loader import get_plugin_loader
-    from common.registry import PluginRegistry
+    # 直接使用全局注册表实例，而不是PluginRegistry类
+    from common.registry import _global_registry
     
     print("\n[1] 加载插件...")
     loader = get_plugin_loader()
     
     print("\n[2] 查看已注册的插件...")
-    plugins = loader.registry.list_plugins()
+    # 使用全局实例
+    plugins = _global_registry.list_plugins()
     print(f"插件列表: {plugins}")
     
     print("\n[3] 测试获取插件...")
     
-    # 测试模型插件
-    model_class = loader.registry.get_model("unet")
+    # 使用全局实例
+    model_class = _global_registry.get_model("unet")
     if model_class:
         print(f"[OK] UNet 模型插件: {model_class}")
         plugin = model_class()
@@ -53,7 +56,7 @@ try:
         print("[FAIL] 未找到 UNet 模型插件")
     
     # 测试训练策略插件
-    strategy_class = loader.registry.get_strategy("diffusion")
+    strategy_class = _global_registry.get_strategy("diffusion")
     if strategy_class:
         print(f"[OK] Diffusion 训练策略插件: {strategy_class}")
     else:
@@ -62,7 +65,7 @@ try:
     # 测试数据集插件
     dataset_classes = ["mnist", "cifar10", "anime"]
     for name in dataset_classes:
-        dataset_class = loader.registry.get_dataset(name)
+        dataset_class = _global_registry.get_dataset(name)
         if dataset_class:
             print(f"[OK] {name} 数据集插件: {dataset_class}")
         else:

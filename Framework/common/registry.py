@@ -9,21 +9,21 @@ from .interfaces import IModel, IDataset, ITrainingStrategy, IEvaluator
 class PluginRegistry:
     """插件注册表，单例模式"""
     _instance = None
+    _initialized = False
     
     def __new__(cls):
         if cls._instance is None:
-            instance = super(PluginRegistry, cls).__new__(cls)
-            instance.models: Dict[str, Type[IModel]] = {}
-            instance.datasets: Dict[str, Type[IDataset]] = {}
-            instance.strategies: Dict[str, Type[ITrainingStrategy]] = {}
-            instance.evaluators: Dict[str, Type[IEvaluator]] = {}
-            cls._instance = instance
+            cls._instance = super(PluginRegistry, cls).__new__(cls)
         return cls._instance
-    
+
     def __init__(self):
-        # 单例模式下，避免重复初始化
-        if not hasattr(self, '_initialized'):
-            self._initialized = True
+        # 使用特殊标志确保只初始化一次
+        if not PluginRegistry._initialized:
+            self.models: Dict[str, Type[IModel]] = {}
+            self.datasets: Dict[str, Type[IDataset]] = {}
+            self.strategies: Dict[str, Type[ITrainingStrategy]] = {}
+            self.evaluators: Dict[str, Type[IEvaluator]] = {}
+            PluginRegistry._initialized = True
     
     def register_model(self, name: str, plugin_class: Type[IModel]):
         """注册模型插件"""
@@ -71,12 +71,15 @@ class PluginRegistry:
         }
 
 
+# 模块级的注册表实例，确保装饰器使用同一实例
+_global_registry = PluginRegistry()
+
 # 装饰器函数，用于注册插件
 def register_model(name: str):
     """模型插件注册装饰器"""
     def decorator(cls):
-        registry = PluginRegistry()
-        registry.register_model(name, cls)
+        # 使用模块级的全局实例，而不是创建新实例
+        _global_registry.register_model(name, cls)
         return cls
     return decorator
 
@@ -84,8 +87,8 @@ def register_model(name: str):
 def register_dataset(name: str):
     """数据集插件注册装饰器"""
     def decorator(cls):
-        registry = PluginRegistry()
-        registry.register_dataset(name, cls)
+        # 使用模块级的全局实例，而不是创建新实例
+        _global_registry.register_dataset(name, cls)
         return cls
     return decorator
 
@@ -93,8 +96,8 @@ def register_dataset(name: str):
 def register_strategy(name: str):
     """训练策略插件注册装饰器"""
     def decorator(cls):
-        registry = PluginRegistry()
-        registry.register_strategy(name, cls)
+        # 使用模块级的全局实例，而不是创建新实例
+        _global_registry.register_strategy(name, cls)
         return cls
     return decorator
 
@@ -102,7 +105,7 @@ def register_strategy(name: str):
 def register_evaluator(name: str):
     """评估器插件注册装饰器"""
     def decorator(cls):
-        registry = PluginRegistry()
-        registry.register_evaluator(name, cls)
+        # 使用模块级的全局实例，而不是创建新实例
+        _global_registry.register_evaluator(name, cls)
         return cls
     return decorator

@@ -52,28 +52,19 @@ class AnimeDatasetPlugin(IDataset):
     
     def create_dataloader(self, config: Dict[str, Any]) -> DataLoader:
         """创建Anime数据加载器"""
-        root = config.get("root", "./data/Anime")
-        batch_size = config.get("batch_size", 128)
+        root = config.get("root", "./data/anime")
+        batch_size = config.get("batch_size", 64)
         image_size = config.get("image_size", 64)
-        num_workers = config.get("num_workers", 4)
         self.image_size = image_size
         
         transform = transforms.Compose([
-            transforms.Resize((image_size, image_size)),
-            transforms.RandomHorizontalFlip(p=0.5),
             transforms.ToTensor(),
+            transforms.Resize((image_size, image_size)),
             transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
         ])
         
         dataset = AnimeDataset(root=root, transform=transform)
-        self.dataloader = DataLoader(
-            dataset, 
-            batch_size=batch_size,
-            shuffle=True,
-            num_workers=num_workers,
-            pin_memory=True,
-            persistent_workers=True if num_workers > 0 else False
-        )
+        self.dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
         return self.dataloader
     
     def get_data_info(self) -> Dict[str, Any]:
@@ -81,11 +72,11 @@ class AnimeDatasetPlugin(IDataset):
         return {
             "channels": self.channels,
             "image_size": self.image_size,
-            "num_classes": None  # Anime数据集没有类别
+            "dataset_type": "image"
         }
     
     def get_data_size(self) -> int:
         """获取数据集大小"""
-        if self.dataloader is None:
-            return 0
-        return len(self.dataloader.dataset)
+        if self.dataloader:
+            return len(self.dataloader.dataset)
+        return 0

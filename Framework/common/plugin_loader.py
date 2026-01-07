@@ -7,9 +7,11 @@ import sys
 import importlib
 from pathlib import Path
 from typing import Dict, Any
-from .registry import PluginRegistry
 
-# 确保路径设置正确
+# 导入全局注册表实例
+from .registry import PluginRegistry, _global_registry
+
+
 def _setup_paths():
     """设置导入路径"""
     current_file = Path(__file__).resolve()
@@ -21,14 +23,15 @@ def _setup_paths():
         if path not in sys.path:
             sys.path.insert(0, path)
 
-_setup_paths()
-
 
 class PluginLoader:
     """插件加载器，负责自动发现和加载插件"""
     
     def __init__(self):
-        self.registry = PluginRegistry()
+        # 在构造函数中设置路径，确保路径已设置
+        _setup_paths()
+        # 使用全局注册表实例，而不是创建新的
+        self.registry = _global_registry
         self.loaded = False
     
     def load_all_plugins(self, plugin_base_path: str = None):
@@ -80,26 +83,25 @@ class PluginLoader:
                 continue
             
             try:
-                # 尝试多种导入方式
-                module_names = [
-                    f"Framework.plugins.{plugin_type}.{file_path.stem}",
-                    f"plugins.{plugin_type}.{file_path.stem}",
-                ]
+                # 导入模块以触发装饰器
+                # 使用 importlib 来确保模块被正确加载
+                relative_path = file_path.relative_to(Path(__file__).parent.parent.parent)
+                module_path = ".".join(relative_path.with_suffix("").parts)
                 
-                loaded = False
-                last_error = None
-                for module_name in module_names:
+                # 尝试直接导入模块
+                try:
+                    importlib.import_module(module_path)
+                    print(f"[PLUGIN_LOADER] 已加载插件模块: {module_path}")
+                except ImportError:
+                    # 如果直接导入失败，尝试Framework.plugins路径
+                    framework_module_path = f"Framework.plugins.{plugin_type}.{file_path.stem}"
                     try:
-                        importlib.import_module(module_name)
-                        print(f"[PLUGIN_LOADER] 已加载插件模块: {module_name}")
-                        loaded = True
-                        break
-                    except ImportError as e:
-                        last_error = e
-                        continue
+                        importlib.import_module(framework_module_path)
+                        print(f"[PLUGIN_LOADER] 已加载插件模块: {framework_module_path}")
+                    except ImportError:
+                        # 如果都失败了，打印错误
+                        print(f"[PLUGIN_LOADER] 无法导入插件模块: {module_path} 或 {framework_module_path}")
                 
-                if not loaded:
-                    print(f"[PLUGIN_LOADER] 加载插件失败 {file_path}: {last_error}")
             except Exception as e:
                 print(f"[PLUGIN_LOADER] 加载插件失败 {file_path}: {e}")
                 import traceback

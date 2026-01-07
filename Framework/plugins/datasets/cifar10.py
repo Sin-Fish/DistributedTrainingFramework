@@ -39,8 +39,8 @@ class CIFAR10DatasetPlugin(IDataset):
         self.image_size = image_size
         
         transform = transforms.Compose([
-            transforms.RandomHorizontalFlip(p=0.5),
             transforms.ToTensor(),
+            transforms.Resize((image_size, image_size)),
             transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))
         ])
         
@@ -53,11 +53,11 @@ class CIFAR10DatasetPlugin(IDataset):
         return {
             "channels": self.channels,
             "image_size": self.image_size,
-            "num_classes": 10
+            "dataset_type": "image"
         }
     
     def get_data_size(self) -> int:
         """获取数据集大小"""
-        if self.dataloader is None:
-            return 0
-        return len(self.dataloader.dataset)
+        if self.dataloader:
+            return len(self.dataloader.dataset)
+        return 0
