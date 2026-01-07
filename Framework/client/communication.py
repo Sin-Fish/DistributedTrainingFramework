@@ -9,7 +9,6 @@ from datetime import datetime
 import threading
 import time
 from collections import defaultdict
-from models import SimpleLSTM
 from data_processor import DataProcessor
 
 
@@ -188,7 +187,7 @@ class CommunicationModule:
             print(f"[CLIENT] 等待训练开始时发生错误: {e}")
             return None
     
-    def submit_model_updates(self, local_model: SimpleLSTM, current_round: int, epochs: int, data_size: int) -> bool:
+    def submit_model_updates(self, local_model: nn.Module, current_round: int, epochs: int, data_size: int) -> bool:
         """提交模型更新到服务器（分布式训练只有一个模型）"""
         print("[CLIENT] 提交模型更新...")
         

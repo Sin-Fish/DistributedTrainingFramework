@@ -5,16 +5,21 @@ import sys
 import os
 from pathlib import Path
 
-# 添加Framework目录到路径
-framework_dir = Path(__file__).parent.parent.parent
-if str(framework_dir) not in sys.path:
-    sys.path.insert(0, str(framework_dir))
+# 设置导入路径
+sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
+
+# 导入接口和注册器
+try:
+    from Framework.common.interfaces import IDataset
+    from Framework.common.registry import register_dataset
+except ImportError:
+    from common.interfaces import IDataset
+    from common.registry import register_dataset
 
 from typing import Dict, Any
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
-from Framework.common.interfaces import IDataset
-from Framework.common.registry import register_dataset
 
 
 @register_dataset("mnist")

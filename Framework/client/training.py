@@ -9,10 +9,23 @@ from torch.utils.data import DataLoader
 
 import sys
 import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from Framework.common.plugin_loader import get_plugin_loader
-from Framework.common.registry import PluginRegistry
-from Framework.common.config_loader import ConfigLoader
+from pathlib import Path
+
+# 设置导入路径
+current_file = Path(__file__).resolve()
+framework_dir = current_file.parent.parent
+project_root = framework_dir.parent
+sys.path.insert(0, str(framework_dir))
+sys.path.insert(0, str(project_root))
+
+try:
+    from Framework.common.plugin_loader import get_plugin_loader
+    from Framework.common.registry import PluginRegistry
+    from Framework.common.config_loader import ConfigLoader
+except ImportError:
+    from common.plugin_loader import get_plugin_loader
+    from common.registry import PluginRegistry
+    from common.config_loader import ConfigLoader
 
 
 class TrainingModule:

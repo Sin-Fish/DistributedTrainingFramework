@@ -9,20 +9,21 @@ from .interfaces import IModel, IDataset, ITrainingStrategy, IEvaluator
 class PluginRegistry:
     """插件注册表，单例模式"""
     _instance = None
-    _initialized = False
     
     def __new__(cls):
         if cls._instance is None:
-            cls._instance = super(PluginRegistry, cls).__new__(cls)
+            instance = super(PluginRegistry, cls).__new__(cls)
+            instance.models: Dict[str, Type[IModel]] = {}
+            instance.datasets: Dict[str, Type[IDataset]] = {}
+            instance.strategies: Dict[str, Type[ITrainingStrategy]] = {}
+            instance.evaluators: Dict[str, Type[IEvaluator]] = {}
+            cls._instance = instance
         return cls._instance
     
     def __init__(self):
-        if not self._initialized:
-            self.models: Dict[str, Type[IModel]] = {}
-            self.datasets: Dict[str, Type[IDataset]] = {}
-            self.strategies: Dict[str, Type[ITrainingStrategy]] = {}
-            self.evaluators: Dict[str, Type[IEvaluator]] = {}
-            PluginRegistry._initialized = True
+        # 单例模式下，避免重复初始化
+        if not hasattr(self, '_initialized'):
+            self._initialized = True
     
     def register_model(self, name: str, plugin_class: Type[IModel]):
         """注册模型插件"""

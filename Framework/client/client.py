@@ -94,7 +94,18 @@ class DistributedClient:
             config_path: 配置文件路径（YAML格式）
             config_dict: 配置字典（如果提供，将使用此配置）
         """
-        from Framework.common.config_loader import ConfigLoader
+        # 设置导入路径
+        framework_dir = os.path.join(os.path.dirname(__file__), '..')
+        project_root = os.path.join(framework_dir, '..')
+        if framework_dir not in sys.path:
+            sys.path.insert(0, framework_dir)
+        if project_root not in sys.path:
+            sys.path.insert(0, project_root)
+        
+        try:
+            from Framework.common.config_loader import ConfigLoader
+        except ImportError:
+            from common.config_loader import ConfigLoader
         
         if config_dict is not None:
             self.config = config_dict

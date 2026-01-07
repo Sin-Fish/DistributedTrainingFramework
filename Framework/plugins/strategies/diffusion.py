@@ -6,17 +6,22 @@ import sys
 import os
 from pathlib import Path
 
-# 添加Framework目录到路径
-framework_dir = Path(__file__).parent.parent.parent
-if str(framework_dir) not in sys.path:
-    sys.path.insert(0, str(framework_dir))
+# 设置导入路径
+sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+sys.path.insert(0, str(Path(__file__).parent.parent.parent.parent))
+
+# 导入接口和注册器
+try:
+    from Framework.common.interfaces import ITrainingStrategy
+    from Framework.common.registry import register_strategy
+except ImportError:
+    from common.interfaces import ITrainingStrategy
+    from common.registry import register_strategy
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import Dict, Any, Callable
-from Framework.common.interfaces import ITrainingStrategy
-from Framework.common.registry import register_strategy
 
 
 def linear_beta_schedule(timesteps: int, start: float = 1e-4, end: float = 0.02, device: torch.device = None):

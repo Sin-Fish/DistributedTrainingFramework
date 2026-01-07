@@ -3,10 +3,25 @@
 自动发现并加载所有插件
 """
 import os
+import sys
 import importlib
 from pathlib import Path
 from typing import Dict, Any
 from .registry import PluginRegistry
+
+# 确保路径设置正确
+def _setup_paths():
+    """设置导入路径"""
+    current_file = Path(__file__).resolve()
+    framework_dir = current_file.parent.parent
+    project_root = framework_dir.parent
+    
+    paths = [str(framework_dir), str(project_root)]
+    for path in paths:
+        if path not in sys.path:
+            sys.path.insert(0, path)
+
+_setup_paths()
 
 
 class PluginLoader:
@@ -56,28 +71,35 @@ class PluginLoader:
             print(f"[PLUGIN_LOADER] 警告: 插件目录不存在: {directory}")
             return
         
+        # 确保路径已设置
+        _setup_paths()
+        
         # 遍历目录中的所有Python文件
         for file_path in directory.glob("*.py"):
             if file_path.name == "__init__.py":
                 continue
             
             try:
-                # 构建模块路径 - 尝试两种导入方式
-                # 方式1: 绝对路径
-                try:
-                    module_name = f"Framework.plugins.{plugin_type}.{file_path.stem}"
-                    importlib.import_module(module_name)
-                    print(f"[PLUGIN_LOADER] 已加载插件模块: {module_name}")
-                except ImportError:
-                    # 方式2: 相对路径
-                    import sys
-                    parent_dir = directory.parent.parent
-                    if str(parent_dir) not in sys.path:
-                        sys.path.insert(0, str(parent_dir))
-                    
-                    module_name = f"plugins.{plugin_type}.{file_path.stem}"
-                    importlib.import_module(module_name)
-                    print(f"[PLUGIN_LOADER] 已加载插件模块: {module_name}")
+                # 尝试多种导入方式
+                module_names = [
+                    f"Framework.plugins.{plugin_type}.{file_path.stem}",
+                    f"plugins.{plugin_type}.{file_path.stem}",
+                ]
+                
+                loaded = False
+                last_error = None
+                for module_name in module_names:
+                    try:
+                        importlib.import_module(module_name)
+                        print(f"[PLUGIN_LOADER] 已加载插件模块: {module_name}")
+                        loaded = True
+                        break
+                    except ImportError as e:
+                        last_error = e
+                        continue
+                
+                if not loaded:
+                    print(f"[PLUGIN_LOADER] 加载插件失败 {file_path}: {last_error}")
             except Exception as e:
                 print(f"[PLUGIN_LOADER] 加载插件失败 {file_path}: {e}")
                 import traceback

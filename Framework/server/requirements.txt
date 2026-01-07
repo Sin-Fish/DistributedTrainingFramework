@@ -24,3 +24,4 @@ huggingface-hub>=0.34.0,<1.0
 transformers>=4.20.0
 Pillow==10.0.0
 typing-extensions==4.7.1
+PyYAML>=6.0
