@@ -3,9 +3,14 @@
 """
 import sys
 import os
+from pathlib import Path
 
 # 添加路径
-sys.path.insert(0, os.path.dirname(__file__))
+current_file = Path(__file__).resolve()
+framework_dir = current_file.parent.parent  # Framework目录
+project_root = framework_dir.parent  # 项目根目录
+sys.path.insert(0, str(framework_dir))
+sys.path.insert(0, str(project_root))
 
 def test_imports():
     """测试所有关键模块的导入"""

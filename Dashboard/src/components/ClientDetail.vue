@@ -189,39 +189,41 @@ export default {
 </script>
 
 <style lang="scss" scoped>
+@use "@/styles/variables" as vars;
+
 .client-detail-container {
   max-width: 1200px;
   margin: 0 auto;
 
   .client-card {
-    margin-top: 20px;
-    margin-bottom: 20px;
+    margin-top: vars.$base-spacing;
+    margin-bottom: vars.$base-spacing;
 
     .client-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 20px;
+      margin-bottom: vars.$base-spacing;
 
       .actions {
         display: flex;
-        gap: 10px;
+        gap: vars.$half-spacing;
       }
     }
 
     .info-section {
-      margin-bottom: 20px;
+      margin-bottom: vars.$base-spacing;
 
       .info-item {
-        padding: 15px;
+        padding: calc(vars.$base-spacing * 0.9);
         text-align: center;
         background-color: #f5f7fa;
-        border-radius: 4px;
+        border-radius: vars.$border-radius-base;
 
         .label {
           font-size: 14px;
           color: #909399;
-          margin-bottom: 5px;
+          margin-bottom: calc(vars.$base-spacing / 4);
         }
 
         .value {
@@ -234,22 +236,22 @@ export default {
   }
 
   .chart-section {
-    margin-bottom: 20px;
+    margin-bottom: vars.$base-spacing;
 
     .chart-header {
-      margin-bottom: 20px;
+      margin-bottom: vars.$base-spacing;
     }
 
     .chart-container {
       display: flex;
-      gap: 20px;
+      gap: vars.$base-spacing;
 
       .chart-placeholder {
         flex: 1;
-        padding: 20px;
+        padding: vars.$double-spacing;
         text-align: center;
         background-color: #f5f7fa;
-        border-radius: 4px;
+        border-radius: vars.$border-radius-base;
 
         .placeholder-content {
           height: 300px;
@@ -258,8 +260,8 @@ export default {
           justify-content: center;
           background-color: white;
           border: 1px dashed #dcdfe6;
-          border-radius: 4px;
-          margin-top: 10px;
+          border-radius: vars.$border-radius-base;
+          margin-top: vars.$base-spacing;
         }
       }
     }
@@ -267,7 +269,7 @@ export default {
 
   .history-section {
     .history-header {
-      margin-bottom: 20px;
+      margin-bottom: vars.$base-spacing;
     }
   }
 }

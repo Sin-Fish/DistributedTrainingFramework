@@ -27,21 +27,44 @@ class CommunicationModule:
         self.last_heartbeat = time.time()
         self.request_timeout = 60  # 增加请求超时时间，以适应长轮询
     
-    def register_to_server(self) -> bool:
-        """向服务器报到"""
+    def register_to_server(self, use_plugin_dataset: bool = False, dataset_info: Optional[Dict[str, Any]] = None) -> bool:
+        """
+        向服务器报到
+        
+        Args:
+            use_plugin_dataset: 是否使用插件数据集（如MNIST、CIFAR10等）
+            dataset_info: 数据集信息字典，包含 dataset_type 和 sample_count
+        """
         print("[CLIENT] 向服务器报到...")
         
-        # 确保数据已处理
-        if not self.data_processor.behavior_strings:
-            self.data_processor.process_raw_data()
-        
-        fingerprint = self.data_processor.get_data_fingerprint()
-        
-        payload = {
-            "client_id": self.client_id,
-            "data_fingerprint": fingerprint,
-            "sample_count": len(self.data_processor.behavior_strings)
-        }
+        if use_plugin_dataset and dataset_info:
+            # 使用插件数据集的情况
+            dataset_type = dataset_info.get("dataset_type", "unknown")
+            sample_count = dataset_info.get("sample_count", 0)
+            
+            # 基于数据集类型和配置生成指纹
+            import hashlib
+            fingerprint_data = f"{dataset_type}_{sample_count}"
+            fingerprint = hashlib.md5(fingerprint_data.encode()).hexdigest()
+            
+            payload = {
+                "client_id": self.client_id,
+                "data_fingerprint": fingerprint,
+                "sample_count": sample_count
+            }
+        else:
+            # 使用用户行为数据的情况（旧逻辑）
+            # 确保数据已处理
+            if not self.data_processor.behavior_strings:
+                self.data_processor.process_raw_data()
+            
+            fingerprint = self.data_processor.get_data_fingerprint()
+            
+            payload = {
+                "client_id": self.client_id,
+                "data_fingerprint": fingerprint,
+                "sample_count": len(self.data_processor.behavior_strings)
+            }
         
         try:
             response = requests.post(

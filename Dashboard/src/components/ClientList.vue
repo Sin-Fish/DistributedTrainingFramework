@@ -139,16 +139,18 @@ export default {
 </script>
 
 <style lang="scss" scoped>
+@use "@/styles/variables" as vars;
+
 .client-list-container {
   max-width: 1200px;
   margin: 0 auto;
 
   h2 {
-    margin-bottom: 20px;
+    margin-bottom: vars.$base-spacing;
   }
 
   .server-card {
-    margin-bottom: 20px;
+    margin-bottom: vars.$base-spacing;
 
     .server-info {
       display: flex;
@@ -158,7 +160,7 @@ export default {
       .info-left {
         display: flex;
         align-items: center;
-        gap: 15px;
+        gap: calc(vars.$base-spacing * 0.9);
 
         h3 {
           margin: 0;
@@ -168,11 +170,11 @@ export default {
       .info-right {
         display: flex;
         align-items: center;
-        gap: 20px;
+        gap: vars.$double-spacing;
 
         .metrics {
           display: flex;
-          gap: 20px;
+          gap: vars.$double-spacing;
 
           .metric-item {
             text-align: center;
@@ -192,14 +194,14 @@ export default {
         }
 
         .detail-btn {
-          margin-left: 10px;
+          margin-left: vars.$base-spacing / 2;
         }
       }
     }
   }
 
   .el-table {
-    border-radius: 8px;
+    border-radius: vars.$border-radius-base;
     overflow: hidden;
   }
 }

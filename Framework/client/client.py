@@ -172,7 +172,29 @@ class DistributedClient:
     # ==================== 分布式训练通信接口 ====================
     def register_to_server(self) -> bool:
         """向服务器报到"""
-        return self.communication.register_to_server()
+        # 检查是否使用插件数据集
+        dataset_config = self.config.get("dataset", {}) if self.config else {}
+        use_plugin_dataset = dataset_config.get("type") is not None
+        
+        if use_plugin_dataset:
+            # 获取数据集信息
+            dataset_type = dataset_config.get("type")
+            # 创建数据加载器以获取数据集大小
+            try:
+                dataloader = self.plugin_manager.create_dataloader()
+                sample_count = len(dataloader.dataset) if hasattr(dataloader, 'dataset') else 0
+            except Exception as e:
+                print(f"[CLIENT] 警告: 无法获取数据集大小: {e}，使用默认值")
+                sample_count = 60000  # MNIST默认大小
+            
+            dataset_info = {
+                "dataset_type": dataset_type,
+                "sample_count": sample_count
+            }
+            return self.communication.register_to_server(use_plugin_dataset=True, dataset_info=dataset_info)
+        else:
+            # 使用用户行为数据
+            return self.communication.register_to_server(use_plugin_dataset=False)
     
     def submit_high_freq_data(self, top_k: int = 50) -> bool:
         """提交高频数据（保留用于兼容性，分布式训练中可能不需要）"""
@@ -209,11 +231,26 @@ class DistributedClient:
         print("开始运行分布式训练客户端完整流程")
         print("="*60)
         
-        # 1. 加载数据
-        self.load_data(data_path)
+        # 1. 加载配置和初始化插件系统（优先执行，以便判断使用哪种数据源）
+        if not self.config or not self.plugin_manager:
+            print("[CLIENT] 加载配置和初始化插件...")
+            self.load_config()  # 从配置文件或环境变量加载
         
-        # 2. 处理数据
-        self.process_raw_data()
+        # 2. 检查配置中是否指定了数据集插件
+        dataset_config = self.config.get("dataset", {})
+        use_plugin_dataset = dataset_config.get("type") is not None
+        
+        if use_plugin_dataset:
+            # 使用插件系统的数据集（如MNIST、CIFAR10等）
+            print("[CLIENT] 使用插件系统数据集进行扩散模型训练")
+            print(f"[CLIENT] 数据集类型: {dataset_config.get('type')}")
+        else:
+            # 使用用户行为数据（旧流程）
+            print("[CLIENT] 使用用户行为数据进行训练")
+            # 1. 加载数据
+            self.load_data(data_path)
+            # 2. 处理数据
+            self.process_raw_data()
         
         # 3. 向服务器报到
         if not self.register_to_server():
@@ -239,11 +276,7 @@ class DistributedClient:
             print("[CLIENT] 未收到训练开始指令，退出流程")
             return
         
-        # 7. 加载配置和初始化插件
-        print("[CLIENT] 加载配置和初始化插件...")
-        self.load_config()  # 从配置文件或环境变量加载
-        
-        # 8. 开始本地训练
+        # 7. 开始本地训练
         print("[CLIENT] 开始本地训练...")
         self.communication.send_status_update("training", 0.0)
         
@@ -258,7 +291,7 @@ class DistributedClient:
         avg_loss = self.training.train_for_rounds()
         print(f"[CLIENT] 训练完成，平均损失: {avg_loss:.6f}")
         
-        # 9. 提交模型更新
+        # 8. 提交模型更新
         self.submit_model_updates()
         
         # 训练和模型上传完成后更新状态为完成

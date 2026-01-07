@@ -15,8 +15,8 @@ if sys.platform == 'win32':
 
 # 设置路径
 current_file = Path(__file__).resolve()
-framework_dir = current_file.parent
-project_root = framework_dir.parent
+framework_dir = current_file.parent.parent  # Framework目录
+project_root = framework_dir.parent  # 项目根目录
 
 sys.path.insert(0, str(framework_dir))
 sys.path.insert(0, str(project_root))

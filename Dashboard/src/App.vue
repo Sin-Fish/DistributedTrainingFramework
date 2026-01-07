@@ -21,6 +21,8 @@ export default {
 </script>
 
 <style lang="scss">
+@use "@/styles/variables" as vars;
+
 #app {
   font-family: Avenir, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -30,7 +32,7 @@ export default {
 }
 
 .header {
-  background-color: #409EFF;
+  background-color: #{vars.$primary-color};
   color: white;
   display: flex;
   align-items: center;
@@ -42,6 +44,6 @@ export default {
 }
 
 .main-content {
-  padding: 20px;
+  padding: vars.$base-spacing;
 }
 </style>

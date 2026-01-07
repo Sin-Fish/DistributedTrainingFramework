@@ -19,8 +19,8 @@ module.exports = defineConfig({
   css: {
     loaderOptions: {
       sass: {
-        // 使用 additionalData 而不是 prependData
-        additionalData: `@import "@/styles/variables.scss";`
+        // 使用 @use 替代 @import
+        additionalData: `@use "@/styles/variables" as vars;`
       }
     }
   }

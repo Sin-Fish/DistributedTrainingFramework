@@ -1,3 +1,5 @@
+@use "sass:math";
+
 // Color Palette
 $primary-color: #409eff;
 $success-color: #67c23a;
@@ -12,7 +14,7 @@ $header-height: 60px;
 // Spacing
 $base-spacing: 16px;
 $double-spacing: $base-spacing * 2;
-$half-spacing: $base-spacing / 2;
+$half-spacing: math.div($base-spacing, 2);
 
 // Border Radius
 $border-radius-base: 4px;
@@ -31,3 +33,6 @@ $font-size-large: 16px;
 $font-weight-primary: 500;
 $font-weight-semibold: 600;
 $font-weight-bold: 700;
+
+// 导出变量供其他模块使用
+@export "variables" as v-*;
