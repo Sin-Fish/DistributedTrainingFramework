@@ -42,7 +42,7 @@ class DistributedServerCore:
         # 状态管理
         self.client_registry: Dict[str, Dict] = {}  # 客户端注册表
         self.training_queue: deque = deque()  # 训练队列
-        self.status_check_interval = 30  # 状态检查间隔(秒)
+        self.status_check_interval = 10  # 状态检查间隔(秒)
         
         # 分布式训练状态
         self.global_model = None  # 全局模型（分布式训练中通常只有一个模型）
@@ -67,7 +67,7 @@ class DistributedServerCore:
         self.client_timeout_counts: Dict[str, int] = {}
         
         # 备用客户端池管理
-        self.backup_client_pool: List[str] = []  # 备用客户端ID列表
+        self.backup_client_pool: deque = deque()  # 备用客户端ID列表（使用deque支持popleft）
         self.backup_client_registry: Dict[str, Dict] = {}  # 备用客户端注册信息
         self.client_backup_mapping: Dict[str, str] = {}  # 原客户端 -> 备用客户端映射
         self.backup_client_mapping: Dict[str, str] = {}  # 备用客户端 -> 原客户端映射
@@ -1134,7 +1134,248 @@ class DistributedServerCore:
     
     async def _start_backup_client_process(self, backup_client_id: str, server_url: str, 
                                            config_path: Optional[str] = None) -> Dict:
-        """启动备用客户端进程"""
+        """启动备用客户端进程（优先使用Docker容器，否则使用Python进程）"""
+        try:
+            # 首先尝试使用Docker启动容器
+            docker_result = await self._start_backup_client_docker(backup_client_id, server_url, config_path)
+            if docker_result.get("status") == "started":
+                return docker_result
+            
+            # 如果Docker启动失败，回退到Python进程方式
+            print(f"[SERVER] Docker启动失败，回退到Python进程方式: {docker_result.get('message', '未知错误')}")
+            return await self._start_backup_client_python(backup_client_id, server_url, config_path)
+            
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {
+                "status": "error",
+                "message": f"启动备用客户端失败: {str(e)}"
+            }
+    
+    async def _start_backup_client_docker(self, backup_client_id: str, server_url: str, 
+                                          config_path: Optional[str] = None) -> Dict:
+        """使用Docker容器启动备用客户端"""
+        try:
+            # 计算项目路径（从容器内路径推断宿主机路径）
+            current_file = Path(__file__).resolve()
+            framework_dir = current_file.parent.parent
+            project_root = framework_dir.parent
+            
+            # 检测是否在Docker容器内
+            is_in_docker = os.path.exists("/.dockerenv") or os.path.exists("/app")
+            
+            if not is_in_docker:
+                # 不在Docker容器内，无法使用Docker命令
+                return {
+                    "status": "error",
+                    "message": "服务器不在Docker容器内，无法启动Docker客户端容器"
+                }
+            
+            # 检查docker命令是否可用，以及Docker socket是否挂载
+            try:
+                result = subprocess.run(
+                    ["docker", "version"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=5
+                )
+                if result.returncode != 0:
+                    return {
+                        "status": "error",
+                        "message": "Docker命令不可用，请确保容器挂载了Docker socket: -v /var/run/docker.sock:/var/run/docker.sock"
+                    }
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                return {
+                    "status": "error",
+                    "message": "Docker命令未找到或超时，请确保容器挂载了Docker socket"
+                }
+            
+            # 检查Docker socket是否可访问
+            if not os.path.exists("/var/run/docker.sock"):
+                return {
+                    "status": "error",
+                    "message": "Docker socket未挂载，请在docker-compose.yml中添加: -v /var/run/docker.sock:/var/run/docker.sock"
+                }
+            
+            # 获取网络名称（从环境变量或默认值）
+            network_name = os.getenv("DOCKER_NETWORK", "distributed-training-net")
+            
+            # 获取客户端镜像名称
+            client_image_name = os.getenv("CLIENT_IMAGE_NAME", "distributed-training-client:latest")
+            
+            # 检查镜像是否存在
+            result = subprocess.run(
+                ["docker", "images", "-q", client_image_name],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            if not result.stdout.strip():
+                # 镜像不存在，尝试构建
+                print(f"[SERVER] 客户端镜像不存在，正在构建...")
+                # 获取宿主机项目根目录用于构建（在挂载目录之前获取）
+                build_host_root = os.getenv("HOST_PROJECT_ROOT")
+                if not build_host_root:
+                    # 尝试通过docker inspect获取
+                    try:
+                        inspect_result = subprocess.run(
+                            ["docker", "inspect", "--format", "{{range .Mounts}}{{if eq .Destination \"/app/Framework\"}}{{.Source}}{{end}}{{end}}", "distributed-training-server"],
+                            capture_output=True,
+                            text=True,
+                            timeout=5
+                        )
+                        if inspect_result.returncode == 0 and inspect_result.stdout.strip():
+                            build_host_root = os.path.dirname(inspect_result.stdout.strip())
+                        else:
+                            build_host_root = str(project_root)
+                    except:
+                        build_host_root = str(project_root)
+                else:
+                    build_host_root = os.path.abspath(build_host_root) if not os.path.isabs(build_host_root) else build_host_root
+                
+                build_result = subprocess.run(
+                    ["docker", "build", "-f", "Dockerfile.client", "-t", client_image_name, "."],
+                    cwd=build_host_root,
+                    timeout=300,  # 5分钟超时
+                    capture_output=True,
+                    text=True
+                )
+                if build_result.returncode != 0:
+                    return {
+                        "status": "error",
+                        "message": f"镜像构建失败: {build_result.stderr[:200]}"
+                    }
+            
+            # 构建容器名称
+            container_name = f"distributed-backup-{backup_client_id}"
+            
+            # 检查容器是否已存在
+            result = subprocess.run(
+                ["docker", "ps", "-a", "--filter", f"name={container_name}", "--format", "{{.Names}}"],
+                capture_output=True,
+                text=True,
+                timeout=5
+            )
+            if container_name in result.stdout:
+                # 容器已存在，先删除
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=10)
+            
+            # 构建docker run命令
+            cmd = [
+                "docker", "run", "-d",
+                "--name", container_name,
+                "--network", network_name,
+            ]
+            
+            # 检测GPU并添加支持
+            try:
+                gpu_check = subprocess.run(
+                    ["nvidia-smi"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=3
+                )
+                if gpu_check.returncode == 0:
+                    cmd.extend(["--gpus", "all"])
+            except:
+                pass  # 没有GPU，继续
+            
+            # 挂载必要的目录
+            # 注意：在Docker容器内执行docker命令时，需要使用宿主机的路径
+            # 从环境变量获取宿主机项目根目录
+            host_project_root = os.getenv("HOST_PROJECT_ROOT")
+            
+            if not host_project_root:
+                # 如果环境变量未设置，尝试通过docker inspect获取挂载的源路径
+                try:
+                    # 获取当前容器的挂载信息
+                    inspect_result = subprocess.run(
+                        ["docker", "inspect", "--format", "{{range .Mounts}}{{if eq .Destination \"/app/Framework\"}}{{.Source}}{{end}}{{end}}", "distributed-training-server"],
+                        capture_output=True,
+                        text=True,
+                        timeout=5
+                    )
+                    if inspect_result.returncode == 0 and inspect_result.stdout.strip():
+                        # 获取到挂载源路径，提取项目根目录（Framework的父目录）
+                        framework_mount = inspect_result.stdout.strip()
+                        host_project_root = os.path.dirname(framework_mount)
+                    else:
+                        # 如果无法获取，使用默认值（当前目录）
+                        host_project_root = os.getenv("PWD", ".")
+                except:
+                    # 如果docker inspect失败，使用默认值
+                    host_project_root = os.getenv("PWD", ".")
+            
+            # 确保使用绝对路径
+            if not os.path.isabs(host_project_root):
+                host_project_root = os.path.abspath(host_project_root)
+            
+            cmd.extend(["-v", f"{host_project_root}/Framework:/app/Framework"])
+            cmd.extend(["-v", f"{host_project_root}/local_data_shards:/app/local_data_shards"])
+            
+            # 环境变量
+            env_vars = [
+                ("SERVER_URL", server_url),
+                ("CLIENT_ID", backup_client_id),
+            ]
+            
+            if config_path:
+                # 转换为容器内路径
+                if config_path.startswith("/app/"):
+                    container_config_path = config_path
+                else:
+                    # 假设配置文件在 Framework/config/ 目录下
+                    config_name = os.path.basename(config_path)
+                    container_config_path = f"/app/Framework/config/{config_name}"
+                env_vars.append(("CONFIG_PATH", container_config_path))
+            
+            # 添加环境变量
+            for key, value in env_vars:
+                cmd.extend(["-e", f"{key}={value}"])
+            
+            # 镜像名
+            cmd.append(client_image_name)
+            
+            # 执行docker run命令
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=30
+            )
+            
+            if result.returncode == 0:
+                container_id = result.stdout.strip()
+                return {
+                    "status": "started",
+                    "pid": None,  # Docker容器没有PID
+                    "container_id": container_id,
+                    "container_name": container_name,
+                    "message": f"备用客户端 {backup_client_id} Docker容器启动成功"
+                }
+            else:
+                return {
+                    "status": "error",
+                    "message": f"Docker启动失败: {result.stderr[:200]}"
+                }
+                
+        except subprocess.TimeoutExpired:
+            return {
+                "status": "error",
+                "message": "Docker命令执行超时"
+            }
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {
+                "status": "error",
+                "message": f"Docker启动异常: {str(e)}"
+            }
+    
+    async def _start_backup_client_python(self, backup_client_id: str, server_url: str, 
+                                          config_path: Optional[str] = None) -> Dict:
+        """使用Python进程启动备用客户端（回退方案）"""
         try:
             # 计算项目路径
             current_file = Path(__file__).resolve()
@@ -1167,10 +1408,10 @@ class DistributedServerCore:
             return {
                 "status": "started",
                 "pid": proc.pid,
-                "message": f"备用客户端 {backup_client_id} 启动成功"
+                "message": f"备用客户端 {backup_client_id} Python进程启动成功"
             }
         except Exception as e:
             return {
                 "status": "error",
-                "message": f"启动备用客户端失败: {str(e)}"
+                "message": f"Python进程启动失败: {str(e)}"
             }

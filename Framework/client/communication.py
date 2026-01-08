@@ -431,7 +431,7 @@ class CommunicationModule:
             traceback.print_exc()
             return False
     
-    def start_heartbeat(self, interval: int = 15):
+    def start_heartbeat(self, interval: int = 5):
         """启动心跳线程"""
         self.current_status = "idle"  # 添加一个状态变量来跟踪当前状态
         

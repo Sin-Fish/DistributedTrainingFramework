@@ -12,10 +12,15 @@ services:
       - SERVER_HOST=${SERVER_HOST:-0.0.0.0}
       - SERVER_PORT=${SERVER_PORT:-8000}
       - CONFIG_PATH=${CONFIG_PATH:-/app/Framework/config/config.yaml}
+      - DOCKER_NETWORK=distributed-training-net
+      - CLIENT_IMAGE_NAME=distributed-training-client:latest
+      - HOST_PROJECT_ROOT=${PWD:-.}
     volumes:
       - ./Framework:/app/Framework
       - ./data_shards:/app/data_shards
       - ./Framework/aggregated_models:/app/Framework/aggregated_models
+      - ./local_data_shards:/app/local_data_shards
+      - /var/run/docker.sock:/var/run/docker.sock  # 挂载Docker socket，允许容器内执行docker命令
     networks:
       - distributed-training-net
     restart: unless-stopped
