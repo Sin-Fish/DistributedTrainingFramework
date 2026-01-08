@@ -522,7 +522,6 @@ class DistributedServerCore:
             数据分片文件路径
         """
         import pickle
-        import numpy as np
         import os
         from pathlib import Path
         
@@ -530,59 +529,91 @@ class DistributedServerCore:
         shards_dir = Path(__file__).parent.parent.parent / "data_shards"
         shards_dir.mkdir(parents=True, exist_ok=True)
         
-        # 获取数据集插件
-        dataset_class = self.plugin_manager.registry.get_dataset(dataset_type)
-        if dataset_class is None:
-            raise ValueError(f"未找到数据集插件: {dataset_type}")
-        
-        dataset_instance = dataset_class()
-        
-        # 创建完整数据集（仅用于提取数据）
-        full_dataloader = dataset_instance.create_dataloader(dataset_config, indices=None)
-        full_dataset = full_dataloader.dataset
-        
-        # 提取指定索引的数据
-        shard_data = []
-        print(f"[SERVER] 开始提取数据分片，共 {len(indices)} 个样本...")
-        for i, idx in enumerate(indices):
-            try:
-                # 获取数据项（图像和标签）
-                data_item = full_dataset[idx]
-                # 将tensor转换为numpy数组以便序列化
-                if isinstance(data_item, tuple):
-                    # (image, label) 格式
-                    image, label = data_item
-                    if hasattr(image, 'cpu'):
-                        image = image.cpu().numpy()
-                    if hasattr(label, 'cpu'):
-                        label = label.cpu().numpy() if hasattr(label, 'numpy') else label.item()
-                    shard_data.append((image, label))
-                else:
-                    # 单个tensor
-                    if hasattr(data_item, 'cpu'):
-                        shard_data.append(data_item.cpu().numpy())
-                    else:
-                        shard_data.append(data_item)
-                
-                if (i + 1) % 1000 == 0:
-                    print(f"[SERVER] 已提取 {i + 1}/{len(indices)} 个样本...")
-            except Exception as e:
-                print(f"[SERVER] 警告: 提取索引 {idx} 的数据时出错: {e}")
-        
-        # 保存到文件（使用pickle）
+        # 优先使用“连续数组打包”格式，避免 per-sample Python 对象导致内存暴涨
+        # MNIST / CIFAR10 都能直接拿到 raw uint8 数据，体积小且易序列化
         shard_filename = f"{dataset_type}_{client_id}_{indices[0]}_{indices[-1]}.pkl"
         shard_path = shards_dir / shard_filename
-        
-        with open(shard_path, 'wb') as f:
-            pickle.dump({
+
+        shard_payload = None
+        try:
+            if dataset_type in ("mnist", "cifar10"):
+                from torchvision import datasets as tv_datasets
+                import numpy as np
+                root = dataset_config.get("root", "./data")
+
+                if dataset_type == "mnist":
+                    ds = tv_datasets.MNIST(root=root, train=True, download=True, transform=None)
+                    # ds.data: torch.uint8 [N, 28, 28], ds.targets: torch.int64 [N]
+                    images = ds.data[indices].numpy().astype(np.uint8, copy=False)
+                    labels = ds.targets[indices].numpy().astype(np.int64, copy=False)
+                    data_info = {"channels": 1, "dataset_type": "image", "raw_shape": [28, 28]}
+                else:
+                    ds = tv_datasets.CIFAR10(root=root, train=True, download=True, transform=None)
+                    # ds.data: np.uint8 [N, 32, 32, 3], ds.targets: list[int]
+                    images = np.asarray(ds.data)[indices].astype(np.uint8, copy=False)
+                    labels = np.asarray(ds.targets, dtype=np.int64)[indices]
+                    data_info = {"channels": 3, "dataset_type": "image", "raw_shape": [32, 32]}
+
+                shard_payload = {
+                    "format": "tensor_pack_v1",
+                    "dataset_type": dataset_type,
+                    "indices": indices,
+                    "images": images,
+                    "labels": labels,
+                    "data_info": data_info,
+                }
+        except Exception as e:
+            print(f"[SERVER] 警告: 使用连续数组打包失败，将回退到逐样本导出: {e}")
+
+        if shard_payload is None:
+            # 回退：逐样本导出（兼容 Anime 等自定义数据集）
+            import numpy as np
+            # 获取数据集插件
+            dataset_class = self.plugin_manager.registry.get_dataset(dataset_type)
+            if dataset_class is None:
+                raise ValueError(f"未找到数据集插件: {dataset_type}")
+
+            dataset_instance = dataset_class()
+            full_dataloader = dataset_instance.create_dataloader(dataset_config, indices=None)
+            full_dataset = full_dataloader.dataset
+
+            shard_data = []
+            print(f"[SERVER] 开始提取数据分片(回退模式)，共 {len(indices)} 个样本...")
+            for i, idx in enumerate(indices):
+                try:
+                    data_item = full_dataset[idx]
+                    if isinstance(data_item, tuple):
+                        image, label = data_item
+                        if hasattr(image, 'cpu'):
+                            image = image.cpu().numpy()
+                        if hasattr(label, 'cpu'):
+                            label = label.cpu().numpy() if hasattr(label, 'numpy') else label.item()
+                        shard_data.append((image, label))
+                    else:
+                        if hasattr(data_item, 'cpu'):
+                            shard_data.append(data_item.cpu().numpy())
+                        else:
+                            shard_data.append(data_item)
+                    if (i + 1) % 1000 == 0:
+                        print(f"[SERVER] 已提取 {i + 1}/{len(indices)} 个样本...")
+                except Exception as e:
+                    print(f"[SERVER] 警告: 提取索引 {idx} 的数据时出错: {e}")
+
+            shard_payload = {
+                "format": "sample_list_v1",
                 "dataset_type": dataset_type,
                 "indices": indices,
                 "data": shard_data,
-                "data_info": dataset_instance.get_data_info()
-            }, f)
+                "data_info": dataset_instance.get_data_info(),
+            }
+
+        with open(shard_path, 'wb') as f:
+            pickle.dump(shard_payload, f, protocol=pickle.HIGHEST_PROTOCOL)
         
         file_size_mb = os.path.getsize(shard_path) / (1024 * 1024)
-        print(f"[SERVER] ✓ 已提取数据分片: {shard_path} (共 {len(shard_data)} 个样本, {file_size_mb:.2f} MB)")
+        sample_cnt = len(indices)
+        fmt = shard_payload.get("format", "unknown") if isinstance(shard_payload, dict) else "unknown"
+        print(f"[SERVER] ✓ 已提取数据分片: {shard_path} (样本: {sample_cnt}, 格式: {fmt}, {file_size_mb:.2f} MB)")
         return str(shard_path)
     
     def _calculate_data_shards(self, dataset_size: int, num_clients: int) -> List[Dict[str, int]]:

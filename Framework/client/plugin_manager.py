@@ -7,6 +7,7 @@ import torch.nn as nn
 import numpy as np
 from typing import Dict, Any, Optional, List
 from torch.utils.data import DataLoader, Dataset
+import torch.nn.functional as F
 
 import sys
 import os
@@ -54,6 +55,56 @@ class LocalShardDataset(Dataset):
             if isinstance(item, np.ndarray):
                 return torch.from_numpy(item).float()
             return item
+
+
+class LocalTensorPackDataset(Dataset):
+    """
+    连续数组打包的分片数据集（推荐）
+    - images: uint8 numpy array
+      - MNIST: [N, H, W]
+      - CIFAR10: [N, H, W, C]
+    - labels: int64 numpy array [N]
+    在 __getitem__ 中做 tensor 化、resize、normalize，避免把 float32 全量常驻内存。
+    """
+    def __init__(self, images: np.ndarray, labels: Optional[np.ndarray], config: Dict[str, Any], data_info: Dict[str, Any]):
+        self.images = images
+        self.labels = labels
+        self.config = config or {}
+        self.data_info = data_info or {}
+        self.image_size = int(self.config.get("image_size", 32))
+        self.channels = int(self.data_info.get("channels", 1))
+
+    def __len__(self):
+        return int(self.images.shape[0])
+
+    def _to_chw_float(self, img_u8: np.ndarray) -> torch.Tensor:
+        # img_u8:
+        # - MNIST: [H, W]
+        # - CIFAR10: [H, W, C]
+        if img_u8.ndim == 2:
+            t = torch.from_numpy(img_u8).unsqueeze(0)  # [1,H,W]
+        elif img_u8.ndim == 3:
+            t = torch.from_numpy(img_u8).permute(2, 0, 1)  # [C,H,W]
+        else:
+            raise ValueError(f"Unsupported image ndim: {img_u8.ndim}")
+        t = t.float().div(255.0)
+        return t
+
+    def __getitem__(self, idx):
+        img = self.images[idx]
+        x = self._to_chw_float(img)
+
+        # resize to config image_size
+        if x.shape[-1] != self.image_size or x.shape[-2] != self.image_size:
+            x = F.interpolate(x.unsqueeze(0), size=(self.image_size, self.image_size), mode="bilinear", align_corners=False).squeeze(0)
+
+        # normalize to [-1, 1] like transforms.Normalize(0.5,0.5)
+        x = (x - 0.5) / 0.5
+
+        if self.labels is None:
+            return x
+        y = int(self.labels[idx])
+        return x, y
 
 
 class ClientPluginManager:
@@ -156,12 +207,24 @@ class ClientPluginManager:
         print(f"[PLUGIN_MANAGER] 从本地分片文件加载数据: {shard_path}")
         with open(shard_path, 'rb') as f:
             shard_data = pickle.load(f)
-        
-        data_items = shard_data["data"]
-        data_info = shard_data.get("data_info", {})
-        
-        # 创建数据集（使用模块级别的 LocalShardDataset 类）
-        local_dataset = LocalShardDataset(data_items)
+
+        shard_format = shard_data.get("format", "sample_list_v1") if isinstance(shard_data, dict) else "sample_list_v1"
+        data_info = shard_data.get("data_info", {}) if isinstance(shard_data, dict) else {}
+
+        if shard_format == "tensor_pack_v1":
+            images = shard_data.get("images")
+            labels = shard_data.get("labels")
+            if images is None:
+                raise ValueError("tensor_pack_v1 分片缺少 images")
+            local_dataset = LocalTensorPackDataset(images=images, labels=labels, config=config, data_info=data_info)
+            print(f"[PLUGIN_MANAGER] 分片格式: tensor_pack_v1 (images shape={getattr(images, 'shape', None)})")
+            sample_count = int(getattr(images, "shape", [0])[0] or 0)
+        else:
+            # 兼容旧格式：逐样本 list
+            data_items = shard_data["data"]
+            local_dataset = LocalShardDataset(data_items)
+            print(f"[PLUGIN_MANAGER] 分片格式: sample_list_v1 (items={len(data_items)})")
+            sample_count = len(data_items)
         
         # 创建数据加载器
         batch_size = config.get("batch_size", 256)
@@ -179,7 +242,7 @@ class ClientPluginManager:
             num_workers=num_workers
         )
         
-        print(f"[PLUGIN_MANAGER] ✓ 已从本地分片文件创建数据加载器: {len(data_items)} 个样本")
+        print(f"[PLUGIN_MANAGER] ✓ 已从本地分片文件创建数据加载器: {sample_count} 个样本")
         return self.dataloader
     
     def get_data_info(self) -> Dict[str, Any]:

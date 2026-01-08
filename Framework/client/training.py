@@ -11,6 +11,16 @@ import sys
 import os
 from pathlib import Path
 
+# 尝试导入tqdm，如果没有则使用简单的进度显示
+try:
+    from tqdm import tqdm
+    HAS_TQDM = True
+except ImportError:
+    HAS_TQDM = False
+    # 简单的进度条替代
+    def tqdm(iterable, desc=None, total=None, **kwargs):
+        return iterable
+
 # 设置导入路径
 current_file = Path(__file__).resolve()
 framework_dir = current_file.parent.parent
@@ -190,9 +200,13 @@ class TrainingModule:
         if self.scheduler:
             print(f"[CLIENT]   - 调度器: {type(self.scheduler).__name__}")
     
-    def train_epoch(self) -> float:
+    def train_epoch(self, epoch_num: int = 0, total_epochs: int = 1) -> float:
         """
         训练一个epoch
+        
+        Args:
+            epoch_num: 当前epoch编号（从1开始）
+            total_epochs: 总epoch数
         
         Returns:
             平均损失
@@ -210,7 +224,18 @@ class TrainingModule:
         training_config = ConfigLoader.get_training_config(self.config)
         strategy_config = training_config.get("config", {})
         
-        for batch_idx, batch in enumerate(self.train_loader):
+        # 创建进度条
+        num_batches = len(self.train_loader)
+        pbar = tqdm(
+            enumerate(self.train_loader),
+            total=num_batches,
+            desc=f"Epoch {epoch_num}/{total_epochs}",
+            unit="batch",
+            ncols=100,
+            leave=True
+        )
+        
+        for batch_idx, batch in pbar:
             # 使用训练策略执行训练步骤（自动执行反向传播和参数更新）
             metrics = self.strategy_instance.train_step(
                 self.local_model, batch, self.device, strategy_config, self.optimizer
@@ -223,7 +248,15 @@ class TrainingModule:
             
             total_loss += loss_value
             batch_count += 1
+            
+            # 更新进度条显示
+            current_avg_loss = total_loss / batch_count
+            pbar.set_postfix({
+                'loss': f'{current_avg_loss:.6f}',
+                'batch': f'{batch_idx+1}/{num_batches}'
+            })
         
+        pbar.close()
         avg_loss = total_loss / batch_count if batch_count > 0 else 0.0
         
         # 更新学习率
@@ -252,15 +285,26 @@ class TrainingModule:
             epochs_per_round = training_config.get("config", {}).get("epochs_per_round", 3)
         
         self.current_round += 1
-        print(f"[CLIENT] 开始训练轮次 {self.current_round}，共 {epochs_per_round} 个epoch")
+        print(f"\n[CLIENT] 开始训练轮次 {self.current_round}，共 {epochs_per_round} 个epoch")
+        print(f"[CLIENT] 数据量: {self.data_size} 个样本")
         
         total_loss = 0.0
-        for epoch in range(epochs_per_round):
-            avg_loss = self.train_epoch()
-            total_loss += avg_loss
-            print(f"[CLIENT] Epoch {epoch+1}/{epochs_per_round}, 平均损失: {avg_loss:.6f}")
+        epoch_losses = []
         
-        return total_loss / epochs_per_round
+        for epoch in range(epochs_per_round):
+            avg_loss = self.train_epoch(epoch_num=epoch+1, total_epochs=epochs_per_round)
+            total_loss += avg_loss
+            epoch_losses.append(avg_loss)
+            print(f"[CLIENT] ✓ Epoch {epoch+1}/{epochs_per_round} 完成, 平均损失: {avg_loss:.6f}")
+        
+        final_avg_loss = total_loss / epochs_per_round
+        print(f"\n[CLIENT] 训练轮次 {self.current_round} 完成!")
+        print(f"[CLIENT] 平均损失: {final_avg_loss:.6f}")
+        if len(epoch_losses) > 1:
+            loss_trend = "↓" if epoch_losses[-1] < epoch_losses[0] else "↑"
+            print(f"[CLIENT] 损失趋势: {epoch_losses[0]:.6f} → {epoch_losses[-1]:.6f} {loss_trend}")
+        
+        return final_avg_loss
     
     def get_trained_model(self) -> Optional[nn.Module]:
         """获取训练好的模型"""

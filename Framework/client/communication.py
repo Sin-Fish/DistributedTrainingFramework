@@ -330,16 +330,19 @@ class CommunicationModule:
             response = requests.get(
                 f"{self.server_url}/api/data/download-shard",
                 params={"client_id": self.client_id},
-                timeout=300  # 5分钟超时（大型数据集可能需要较长时间）
+                timeout=300,  # 5分钟超时（大型数据集可能需要较长时间）
+                stream=True
             )
             
             if response.status_code == 200:
                 # 确保目录存在
                 os.makedirs(os.path.dirname(local_save_path), exist_ok=True)
                 
-                # 保存文件
+                # 流式保存文件（避免一次性把大文件读入内存）
                 with open(local_save_path, 'wb') as f:
-                    f.write(response.content)
+                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            f.write(chunk)
                 
                 file_size_mb = os.path.getsize(local_save_path) / (1024 * 1024)
                 print(f"[CLIENT] ✓ 数据分片下载成功: {local_save_path} ({file_size_mb:.2f} MB)")
