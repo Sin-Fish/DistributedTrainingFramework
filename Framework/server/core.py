@@ -129,6 +129,7 @@ class DistributedServerCore:
             "id": client_id,
             "data_fingerprint": req.data_fingerprint,
             "sample_count": req.sample_count,
+            "dataset_type": getattr(req, 'dataset_type', None),  # 数据集类型（如果是插件数据集）
             "status": "idle",
             "registered_at": datetime.now().isoformat(),
             "last_heartbeat": time.time(),
@@ -143,8 +144,9 @@ class DistributedServerCore:
         self.training_start_events[client_id] = asyncio.Event()
         self.readiness_check_events[client_id] = asyncio.Event()
         
-        # 验证数据格式（这里可以添加更复杂的验证逻辑）
-        if req.sample_count < 100:
+        # 验证数据格式（对于插件数据集，sample_count 可能为 0，由服务器统一计算）
+        if req.dataset_type is None and req.sample_count < 100:
+            # 只有使用用户行为数据时才检查样本数
             return JSONResponse(
                 status_code=status.HTTP_206_PARTIAL_CONTENT,
                 content={
@@ -153,6 +155,10 @@ class DistributedServerCore:
                     "client_id": client_id
                 }
             )
+        
+        # 如果是插件数据集，记录日志
+        if req.dataset_type:
+            print(f"[SERVER] 客户端 {client_id} 使用插件数据集: {req.dataset_type} (数据由服务器统一分发)")
         
         # 自动加入训练队列（根据你的策略可调整）
         if not client_info["in_queue"]:
@@ -372,13 +378,23 @@ class DistributedServerCore:
         """主动向所有客户端发送训练开始指令"""
         print(f"[SERVER] 向 {len(training_info['clients'])} 个客户端发送训练开始指令...")
         
-        # 为每个客户端设置训练开始事件
+        # 为每个客户端设置训练开始事件，并存储训练信息
         for client_id in training_info['clients']:
             if client_id in self.client_registry:
+                # 存储该客户端的训练信息（包含数据分片）
+                client_training_info = {
+                    "model_type": training_info.get("model_type"),
+                    "model_config": training_info.get("model_config", {}),
+                    "training_config": training_info.get("training_config", {}),
+                    "data_shards": training_info.get("data_shards", {}),
+                }
+                # 为该客户端存储其专属的训练信息
+                self.client_registry[client_id]["training_info"] = client_training_info
+                
                 if client_id in self.training_start_events:
                     # 设置事件，通知客户端训练已开始
                     self.training_start_events[client_id].set()
-                    print(f"[SERVER] 已通知客户端 {client_id} 开始训练")
+                    print(f"[SERVER] 已通知客户端 {client_id} 开始训练（包含数据分片信息）")
         
         print(f"[SERVER] 训练开始指令已发送给所有客户端")
 

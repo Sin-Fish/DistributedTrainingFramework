@@ -76,16 +76,23 @@ class DistributedServerAPI:
             if not event:
                 raise HTTPException(status_code=500, detail="客户端事件未初始化")
             
-            # 等待事件被设置（最多等待30秒）
+            # 等待事件被设置（最多等待60秒，给服务器足够时间计算数据分片）
             try:
-                await asyncio.wait_for(event.wait(), timeout=30.0)
+                await asyncio.wait_for(event.wait(), timeout=60.0)
                 
-                # 返回训练信息
+                # 从客户端注册信息中获取训练信息（包含数据分片）
+                client_info = self.core.client_registry.get(client_id, {})
+                training_info = client_info.get("training_info", {})
+                
+                if not training_info:
+                    print(f"[SERVER] 警告: 客户端 {client_id} 的训练信息未找到，返回空信息")
+                    training_info = {}
+                
+                # 返回训练信息（包含数据分片）
                 return {
                     "status": "training_start",
                     "message": "训练已开始，请开始本地训练",
-                    "training_info": {
-                    }
+                    "training_info": training_info
                 }
             except asyncio.TimeoutError:
                 # 超时返回

@@ -179,17 +179,13 @@ class DistributedClient:
         if use_plugin_dataset:
             # 获取数据集信息
             dataset_type = dataset_config.get("type")
-            # 创建数据加载器以获取数据集大小
-            try:
-                dataloader = self.plugin_manager.create_dataloader()
-                sample_count = len(dataloader.dataset) if hasattr(dataloader, 'dataset') else 0
-            except Exception as e:
-                print(f"[CLIENT] 警告: 无法获取数据集大小: {e}，使用默认值")
-                sample_count = 60000  # MNIST默认大小
+            # 注意：不再在客户端获取数据集大小，由服务器统一计算和分发
+            # 客户端只需要告诉服务器数据集类型即可
+            print(f"[CLIENT] 向服务器报到，数据集类型: {dataset_type} (大小由服务器统一计算)")
             
             dataset_info = {
                 "dataset_type": dataset_type,
-                "sample_count": sample_count
+                "sample_count": 0  # 占位符，服务器会通过插件系统获取实际大小
             }
             return self.communication.register_to_server(use_plugin_dataset=True, dataset_info=dataset_info)
         else:
@@ -271,24 +267,29 @@ class DistributedClient:
         
         # 6. 等待训练开始信号
         print("[CLIENT] 等待服务器训练开始指令...")
-        training_info = self.communication.wait_for_training_start()
-        if not training_info:
+        training_response = self.communication.wait_for_training_start()
+        if not training_response or training_response.get("status") != "training_start":
             print("[CLIENT] 未收到训练开始指令，退出流程")
             return
+        
+        # 从响应中提取训练信息
+        training_info = training_response.get("training_info", {})
+        if not training_info:
+            print("[CLIENT] 警告: 训练信息为空，使用默认配置")
         
         # 7. 开始本地训练
         print("[CLIENT] 开始本地训练...")
         self.communication.send_status_update("training", 0.0)
         
-        # 从训练信息中提取数据分片
+        # 从训练信息中提取数据分片（服务器统一分发）
         data_shards = training_info.get("data_shards", {})
         client_data_shard = data_shards.get(self.client_id, {})
         data_indices = client_data_shard.get("indices")
         
         if data_indices:
-            print(f"[CLIENT] 使用服务器分配的数据分片: {len(data_indices)} 个样本")
+            print(f"[CLIENT] ✓ 使用服务器分配的数据分片: {len(data_indices)} 个样本 (索引范围: {min(data_indices) if data_indices else 0}-{max(data_indices) if data_indices else 0})")
         else:
-            print(f"[CLIENT] 警告: 未收到数据分片信息，使用完整数据集")
+            print(f"[CLIENT] ⚠️  警告: 未收到数据分片信息，将使用完整数据集（这不是预期行为）")
         
         # 使用插件系统创建模型和数据加载器
         model = self.plugin_manager.create_model()

@@ -50,7 +50,8 @@ class CommunicationModule:
             payload = {
                 "client_id": self.client_id,
                 "data_fingerprint": fingerprint,
-                "sample_count": sample_count
+                "sample_count": sample_count,  # 0 表示由服务器统一计算
+                "dataset_type": dataset_type  # 告诉服务器数据集类型
             }
         else:
             # 使用用户行为数据的情况（旧逻辑）

@@ -7,7 +7,8 @@ class ClientRegister(BaseModel):
     """客户端报到请求模型"""
     client_id: str
     data_fingerprint: str  # 数据哈希指纹
-    sample_count: int = Field(ge=1, le=1000000)  # 数据样本量
+    sample_count: int = Field(ge=0, le=1000000)  # 数据样本量（0表示使用插件数据集，由服务器统一计算）
+    dataset_type: Optional[str] = None  # 数据集类型（用于插件数据集，如 "mnist", "cifar10"）
 
 
 class ClientStatus(BaseModel):
