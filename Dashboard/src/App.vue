@@ -1,58 +1,10 @@
 <template>
-  <div id="app">
-    <el-container class="app-container">
-      <!-- 头部 -->
-      <el-header class="header">
-        <div class="header-content">
-          <h1>分布式训练监控面板</h1>
-          <div class="header-actions">
-            <el-tag type="info" size="small">系统运行中</el-tag>
-          </div>
-        </div>
-      </el-header>
-      
-      <!-- 主体内容：左右分栏 -->
-      <el-container class="main-container">
-        <!-- 左侧：客户端列表 -->
-        <el-aside class="sidebar" width="400px">
-          <ClientList 
-            :selected-client-id="selectedClientId"
-            @select-client="handleSelectClient" />
-        </el-aside>
-        
-        <!-- 右侧：客户端详情 -->
-        <el-main class="detail-panel">
-          <ClientDetail :client-id="selectedClientId" />
-        </el-main>
-      </el-container>
-    </el-container>
-  </div>
+  <router-view />
 </template>
 
 <script>
-import ClientList from './components/ClientList.vue'
-import ClientDetail from './components/ClientDetail.vue'
-
 export default {
-  name: 'App',
-  components: {
-    ClientList,
-    ClientDetail
-  },
-  data() {
-    return {
-      selectedClientId: null
-    }
-  },
-  mounted() {
-    // 应用启动时初始化数据
-    this.$store.dispatch('refreshAll')
-  },
-  methods: {
-    handleSelectClient(clientId) {
-      this.selectedClientId = clientId
-    }
-  }
+  name: 'App'
 }
 </script>
 

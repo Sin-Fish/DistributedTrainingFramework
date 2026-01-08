@@ -147,7 +147,6 @@
 import { mapState } from 'vuex'
 import { InfoFilled, VideoPlay, VideoPause, VideoStop } from '@element-plus/icons-vue'
 import * as echarts from 'echarts'
-import api from '../services/api'
 
 export default {
   name: 'ClientDetail',

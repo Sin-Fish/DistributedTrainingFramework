@@ -1,18 +1,17 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import ClientList from '../components/ClientList.vue'
-import ClientDetail from '../components/ClientDetail.vue'
+import Dashboard from '../views/Dashboard.vue'
+import ControlPanel from '../components/ControlPanel.vue'
 
 const routes = [
   {
     path: '/',
-    name: 'ClientList',
-    component: ClientList
+    name: 'Dashboard',
+    component: Dashboard
   },
   {
-    path: '/client/:id',
-    name: 'ClientDetail',
-    component: ClientDetail,
-    props: true
+    path: '/control',
+    name: 'ControlPanel',
+    component: ControlPanel
   }
 ]
 

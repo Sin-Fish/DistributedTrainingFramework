@@ -127,5 +127,78 @@ export default {
       console.error('更新客户端状态失败:', error)
       throw error
     }
+  },
+
+  // ==================== 进程管理API ====================
+  
+  // 启动服务器进程
+  async startServerProcess(host = '0.0.0.0', port = 8000, configPath = null) {
+    try {
+      const params = { host, port }
+      if (configPath) params.config_path = configPath
+      const data = await api.post('/api/process/server/start', null, { params })
+      return data
+    } catch (error) {
+      console.error('启动服务器进程失败:', error)
+      throw error
+    }
+  },
+
+  // 停止服务器进程
+  async stopServerProcess() {
+    try {
+      const data = await api.post('/api/process/server/stop')
+      return data
+    } catch (error) {
+      console.error('停止服务器进程失败:', error)
+      throw error
+    }
+  },
+
+  // 启动客户端进程
+  async startClientProcess(clientId, serverUrl, dataPath = null, configPath = null) {
+    try {
+      const params = { client_id: clientId, server_url: serverUrl }
+      if (dataPath) params.data_path = dataPath
+      if (configPath) params.config_path = configPath
+      const data = await api.post('/api/process/client/start', null, { params })
+      return data
+    } catch (error) {
+      console.error('启动客户端进程失败:', error)
+      throw error
+    }
+  },
+
+  // 停止客户端进程
+  async stopClientProcess(clientId) {
+    try {
+      const data = await api.post('/api/process/client/stop', null, { params: { client_id: clientId } })
+      return data
+    } catch (error) {
+      console.error('停止客户端进程失败:', error)
+      throw error
+    }
+  },
+
+  // 列出所有进程
+  async listProcesses() {
+    try {
+      const data = await api.get('/api/process/list')
+      return data.processes || []
+    } catch (error) {
+      console.error('获取进程列表失败:', error)
+      throw error
+    }
+  },
+
+  // 获取进程状态
+  async getProcessStatus(processId) {
+    try {
+      const data = await api.get('/api/process/status', { params: { process_id: processId } })
+      return data
+    } catch (error) {
+      console.error('获取进程状态失败:', error)
+      throw error
+    }
   }
 }

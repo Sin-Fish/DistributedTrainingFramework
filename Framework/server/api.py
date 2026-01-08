@@ -258,3 +258,74 @@ class DistributedServerAPI:
                 filename=os.path.basename(shard_path)
             )
         
+        # ==================== 进程管理API ====================
+        @self.app.post("/api/process/server/start")
+        async def start_server_process(
+            host: str = Query("0.0.0.0", description="监听地址"),
+            port: int = Query(8000, description="监听端口"),
+            config_path: Optional[str] = Query(None, description="配置文件路径")
+        ):
+            """启动服务器进程"""
+            from server.process_manager import get_process_manager
+            
+            manager = get_process_manager()
+            result = manager.start_server(host=host, port=port, config_path=config_path)
+            return result
+        
+        @self.app.post("/api/process/server/stop")
+        async def stop_server_process():
+            """停止服务器进程"""
+            from server.process_manager import get_process_manager
+            
+            manager = get_process_manager()
+            result = manager.stop_process("server")
+            return result
+        
+        @self.app.post("/api/process/client/start")
+        async def start_client_process(
+            client_id: str = Query(..., description="客户端ID"),
+            server_url: str = Query(..., description="服务器地址"),
+            data_path: Optional[str] = Query(None, description="数据路径"),
+            config_path: Optional[str] = Query(None, description="配置文件路径")
+        ):
+            """启动客户端进程"""
+            from server.process_manager import get_process_manager
+            
+            manager = get_process_manager()
+            result = manager.start_client(
+                client_id=client_id,
+                server_url=server_url,
+                data_path=data_path,
+                config_path=config_path
+            )
+            return result
+        
+        @self.app.post("/api/process/client/stop")
+        async def stop_client_process(client_id: str = Query(..., description="客户端ID")):
+            """停止客户端进程"""
+            from server.process_manager import get_process_manager
+            
+            manager = get_process_manager()
+            result = manager.stop_process(client_id)
+            return result
+        
+        @self.app.get("/api/process/list")
+        async def list_processes():
+            """列出所有进程"""
+            from server.process_manager import get_process_manager
+            
+            manager = get_process_manager()
+            processes = manager.list_processes()
+            return {"processes": processes}
+        
+        @self.app.get("/api/process/status")
+        async def get_process_status(process_id: str = Query(..., description="进程ID")):
+            """获取进程状态"""
+            from server.process_manager import get_process_manager
+            
+            manager = get_process_manager()
+            status = manager.get_process_status(process_id)
+            if status is None:
+                raise HTTPException(status_code=404, detail="进程未找到")
+            return status
+        
