@@ -304,6 +304,58 @@ class DistributedServerCore:
         
         return {"status": "collected", "action_count": len(submission.high_freq_actions)}
     
+    async def handle_client_failure(self, client_id: str):
+        """处理客户端故障（离线）"""
+        print(f"[SERVER] 处理客户端 {client_id} 故障...")
+
+        if client_id not in self.client_registry:
+            print(f"[SERVER] 客户端 {client_id} 未注册，无需处理故障")
+            return
+
+        original_client_info = self.client_registry[client_id]
+        
+        # 检查是否有备用客户端可用
+        if not self.backup_client_pool:
+            print(f"[SERVER] ❌ 没有可用的备用客户端来替代 {client_id}")
+            return
+        
+        backup_client_id = self.backup_client_pool.popleft()  # 从池中取出一个备用客户端
+        
+        # 检查备用客户端是否在注册表中
+        if backup_client_id not in self.backup_client_registry:
+            print(f"[SERVER] ❌ 备用客户端 {backup_client_id} 不在注册表中")
+            # 将备用客户端放回池中
+            self.backup_client_pool.append(backup_client_id)
+            return
+        
+        backup_client_info = self.backup_client_registry[backup_client_id]
+        
+        print(f"[SERVER] 备用客户端 {backup_client_id} 将替代 {client_id}")
+
+        # 建立映射关系
+        self.client_backup_mapping[client_id] = backup_client_id
+        self.backup_client_mapping[backup_client_id] = client_id
+        backup_client_info["original_client_id"] = client_id
+
+        # 转移数据分片和训练信息
+        if "training_info" in original_client_info:
+            backup_client_info["training_info"] = original_client_info["training_info"].copy()
+            print(f"[SERVER] 已将 {client_id} 的训练信息转移给备用客户端 {backup_client_id}")
+        
+        # 将备用客户端加入训练队列并标记为训练中
+        backup_client_info["status"] = "training"
+        backup_client_info["in_queue"] = True
+        if backup_client_id not in self.training_queue:
+            self.training_queue.append(backup_client_id)
+        
+        # 为备用客户端创建训练开始事件（如果还没有）
+        if backup_client_id not in self.training_start_events:
+            self.training_start_events[backup_client_id] = asyncio.Event()
+        
+        # 触发备用客户端开始训练
+        self.training_start_events[backup_client_id].set()
+        
+        print(f"[SERVER] 备用客户端 {backup_client_id} 已激活并开始训练，替代 {client_id}")
     
     async def initiate_training(self):
         """启动分布式训练"""
@@ -404,9 +456,11 @@ class DistributedServerCore:
                 print(f"[SERVER] 客户端 {client_id}: 数据索引 {shard['start']}-{shard['end']} (共 {shard['size']} 个样本)")
             
             # 为每个客户端分配数据分片，并提取实际数据
+            print(f"[SERVER] 开始为 {len(ready_clients)} 个客户端提取数据分片...")
             client_data_shards = {}
-            for client_id, shard in zip(ready_clients, data_shards):
+            for idx, (client_id, shard) in enumerate(zip(ready_clients, data_shards), 1):
                 try:
+                    print(f"[SERVER] [{idx}/{len(ready_clients)}] 正在为客户端 {client_id} 提取数据分片...")
                     indices = list(range(shard["start"], shard["end"]))
                     # 提取实际数据分片（保存到临时文件）
                     shard_path = await self._extract_data_shard(
@@ -420,6 +474,7 @@ class DistributedServerCore:
                         "size": shard["size"],
                         "shard_path": shard_path  # 数据分片文件路径
                     }
+                    print(f"[SERVER] [{idx}/{len(ready_clients)}] ✓ 客户端 {client_id} 数据分片提取完成")
                 except Exception as e:
                     import traceback
                     traceback.print_exc()
@@ -427,6 +482,8 @@ class DistributedServerCore:
                         status_code=500,
                         detail=f"为客户端 {client_id} 提取数据分片失败: {str(e)}"
                     )
+            
+            print(f"[SERVER] ✓ 所有客户端数据分片提取完成")
             
             # 更新训练信息，包含数据分片
             training_info["data_shards"] = client_data_shards
@@ -692,15 +749,22 @@ class DistributedServerCore:
         import pickle
         import os
         from pathlib import Path
+        import asyncio
         
         # 创建临时目录存储数据分片
         shards_dir = Path(__file__).parent.parent.parent / "data_shards"
         shards_dir.mkdir(parents=True, exist_ok=True)
         
-        # 优先使用“连续数组打包”格式，避免 per-sample Python 对象导致内存暴涨
+        # 优先使用"连续数组打包"格式，避免 per-sample Python 对象导致内存暴涨
         # MNIST / CIFAR10 都能直接拿到 raw uint8 数据，体积小且易序列化
         shard_filename = f"{dataset_type}_{client_id}_{indices[0]}_{indices[-1]}.pkl"
         shard_path = shards_dir / shard_filename
+
+        # 检查文件是否已存在
+        if shard_path.exists():
+            file_size_mb = os.path.getsize(shard_path) / (1024 * 1024)
+            print(f"[SERVER] 数据分片已存在，跳过提取: {shard_path} ({file_size_mb:.2f} MB)")
+            return str(shard_path)
 
         shard_payload = None
         try:
@@ -708,19 +772,31 @@ class DistributedServerCore:
                 from torchvision import datasets as tv_datasets
                 import numpy as np
                 root = dataset_config.get("root", "./data")
+                
+                print(f"[SERVER] 正在加载 {dataset_type} 数据集（可能需要下载）...")
 
-                if dataset_type == "mnist":
-                    ds = tv_datasets.MNIST(root=root, train=True, download=True, transform=None)
-                    # ds.data: torch.uint8 [N, 28, 28], ds.targets: torch.int64 [N]
-                    images = ds.data[indices].numpy().astype(np.uint8, copy=False)
-                    labels = ds.targets[indices].numpy().astype(np.int64, copy=False)
-                    data_info = {"channels": 1, "dataset_type": "image", "raw_shape": [28, 28]}
-                else:
-                    ds = tv_datasets.CIFAR10(root=root, train=True, download=True, transform=None)
-                    # ds.data: np.uint8 [N, 32, 32, 3], ds.targets: list[int]
-                    images = np.asarray(ds.data)[indices].astype(np.uint8, copy=False)
-                    labels = np.asarray(ds.targets, dtype=np.int64)[indices]
-                    data_info = {"channels": 3, "dataset_type": "image", "raw_shape": [32, 32]}
+                # 将同步的数据集加载操作放到线程池中执行，避免阻塞事件循环
+                loop = asyncio.get_event_loop()
+                
+                def load_dataset():
+                    if dataset_type == "mnist":
+                        ds = tv_datasets.MNIST(root=root, train=True, download=True, transform=None)
+                        # ds.data: torch.uint8 [N, 28, 28], ds.targets: torch.int64 [N]
+                        images = ds.data[indices].numpy().astype(np.uint8, copy=False)
+                        labels = ds.targets[indices].numpy().astype(np.int64, copy=False)
+                        data_info = {"channels": 1, "dataset_type": "image", "raw_shape": [28, 28]}
+                    else:
+                        ds = tv_datasets.CIFAR10(root=root, train=True, download=True, transform=None)
+                        # ds.data: np.uint8 [N, 32, 32, 3], ds.targets: list[int]
+                        images = np.asarray(ds.data)[indices].astype(np.uint8, copy=False)
+                        labels = np.asarray(ds.targets, dtype=np.int64)[indices]
+                        data_info = {"channels": 3, "dataset_type": "image", "raw_shape": [32, 32]}
+                    return images, labels, data_info
+                
+                # 在线程池中执行数据集加载
+                images, labels, data_info = await loop.run_in_executor(None, load_dataset)
+                
+                print(f"[SERVER] 数据集加载完成，正在打包数据分片...")
 
                 shard_payload = {
                     "format": "tensor_pack_v1",
@@ -735,44 +811,55 @@ class DistributedServerCore:
 
         if shard_payload is None:
             # 回退：逐样本导出（兼容 Anime 等自定义数据集）
+            print(f"[SERVER] 使用回退模式提取数据分片（逐样本导出）...")
             import numpy as np
-            # 获取数据集插件
-            dataset_class = self.plugin_manager.registry.get_dataset(dataset_type)
-            if dataset_class is None:
-                raise ValueError(f"未找到数据集插件: {dataset_type}")
+            
+            # 将数据集加载操作放到线程池中执行
+            loop = asyncio.get_event_loop()
+            
+            def load_dataset_samples():
+                # 获取数据集插件
+                dataset_class = self.plugin_manager.registry.get_dataset(dataset_type)
+                if dataset_class is None:
+                    raise ValueError(f"未找到数据集插件: {dataset_type}")
 
-            dataset_instance = dataset_class()
-            full_dataloader = dataset_instance.create_dataloader(dataset_config, indices=None)
-            full_dataset = full_dataloader.dataset
+                dataset_instance = dataset_class()
+                full_dataloader = dataset_instance.create_dataloader(dataset_config, indices=None)
+                full_dataset = full_dataloader.dataset
 
-            shard_data = []
-            print(f"[SERVER] 开始提取数据分片(回退模式)，共 {len(indices)} 个样本...")
-            for i, idx in enumerate(indices):
-                try:
-                    data_item = full_dataset[idx]
-                    if isinstance(data_item, tuple):
-                        image, label = data_item
-                        if hasattr(image, 'cpu'):
-                            image = image.cpu().numpy()
-                        if hasattr(label, 'cpu'):
-                            label = label.cpu().numpy() if hasattr(label, 'numpy') else label.item()
-                        shard_data.append((image, label))
-                    else:
-                        if hasattr(data_item, 'cpu'):
-                            shard_data.append(data_item.cpu().numpy())
+                shard_data = []
+                print(f"[SERVER] 开始提取数据分片(回退模式)，共 {len(indices)} 个样本...")
+                for i, idx in enumerate(indices):
+                    try:
+                        data_item = full_dataset[idx]
+                        if isinstance(data_item, tuple):
+                            image, label = data_item
+                            if hasattr(image, 'cpu'):
+                                image = image.cpu().numpy()
+                            if hasattr(label, 'cpu'):
+                                label = label.cpu().numpy() if hasattr(label, 'numpy') else label.item()
+                            shard_data.append((image, label))
                         else:
-                            shard_data.append(data_item)
-                    if (i + 1) % 1000 == 0:
-                        print(f"[SERVER] 已提取 {i + 1}/{len(indices)} 个样本...")
-                except Exception as e:
-                    print(f"[SERVER] 警告: 提取索引 {idx} 的数据时出错: {e}")
+                            if hasattr(data_item, 'cpu'):
+                                shard_data.append(data_item.cpu().numpy())
+                            else:
+                                shard_data.append(data_item)
+                        if (i + 1) % 1000 == 0:
+                            print(f"[SERVER] 已提取 {i + 1}/{len(indices)} 个样本...")
+                    except Exception as e:
+                        print(f"[SERVER] 警告: 提取索引 {idx} 的数据时出错: {e}")
+                
+                return shard_data, dataset_instance.get_data_info()
+            
+            # 在线程池中执行数据集加载
+            shard_data, data_info = await loop.run_in_executor(None, load_dataset_samples)
 
             shard_payload = {
                 "format": "sample_list_v1",
                 "dataset_type": dataset_type,
                 "indices": indices,
                 "data": shard_data,
-                "data_info": dataset_instance.get_data_info(),
+                "data_info": data_info,
             }
 
         with open(shard_path, 'wb') as f:
@@ -892,19 +979,18 @@ class DistributedServerCore:
                 for client_id, client_info in clients_copy.items():
                     last_seen = client_info.get("last_heartbeat", 0)
                     
-                    # 如果客户端超过1个检查间隔没有响应，则标记为离线（第一次心跳没回就标记）
+                    # 如果客户端超过1个检查间隔没有响应，则标记为离线
                     if current_time - last_seen > self.status_check_interval * 1:
                         # 检查是否已经记录过此客户端的超时
                         if client_id not in self.offline_clients:
-                            # 第一次超时就标记为离线并触发故障转移
-                            print(f"[SERVER] 客户端 {client_id} 第一次心跳超时，标记为离线并触发故障转移")
-                            
                             # 标记为离线
                             original_info = self.client_registry.get(client_id)
                             if original_info:
-                                # 检查客户端是否正在训练
-                                is_training = original_info.get("status") == "training" or original_info.get("training_info")
+                                # 检查客户端是否正在训练（有训练信息且状态为training）
+                                is_training = (original_info.get("status") == "training" and 
+                                             original_info.get("training_info") is not None)
                                 
+                                # 标记为离线
                                 original_info["status"] = "offline"
                                 
                                 # 从训练队列中移除
@@ -917,26 +1003,38 @@ class DistributedServerCore:
                                 # 标记为不在队列中
                                 original_info["in_queue"] = False
                                 
-                                # 如果客户端正在训练，触发故障转移
+                                # 只有在客户端正在训练时才触发故障转移
                                 if is_training:
-                                    await self.handle_client_failure(client_id)
+                                    print(f"[SERVER] 客户端 {client_id} 训练中离线，触发故障转移")
+                                    try:
+                                        await self.handle_client_failure(client_id)
+                                    except Exception as e:
+                                        print(f"[SERVER] 故障转移失败: {e}")
+                                        import traceback
+                                        traceback.print_exc()
+                                else:
+                                    # 如果客户端还没开始训练就离线了，只标记为离线，不触发故障转移
+                                    print(f"[SERVER] 客户端 {client_id} 离线（未开始训练），等待其主动联系")
                             
                             # 添加到已处理的离线客户端集合
                             self.offline_clients.add(client_id)
-                            
-                            # 增加超时计数
-                            self.client_timeout_counts[client_id] = self.client_timeout_counts.get(client_id, 0) + 1
-                            
-                            # 如果超时次数超过1次，则从注册表中移除客户端（但保留映射关系用于复活）
-                            if self.client_timeout_counts.get(client_id, 0) >= 1:
-                                print(f"[SERVER] 客户端 {client_id} 长时间超时，从注册表中移除（保留映射关系用于复活）")
-                                
-                                # 不删除注册表，保留映射关系用于复活
-                                # 只重置超时计数
-                                if client_id in self.client_timeout_counts:
-                                    self.client_timeout_counts[client_id] = 0
                     else:
-                        # 如果客户端响应了，重置超时计数
+                        # 如果客户端响应了，且之前被标记为离线，检查是否需要恢复
+                        if client_id in self.offline_clients:
+                            # 客户端重新上线，从离线集合中移除
+                            self.offline_clients.remove(client_id)
+                            if client_id in self.client_registry:
+                                # 如果客户端状态是offline，但心跳恢复了，可能是网络波动
+                                if self.client_registry[client_id].get("status") == "offline":
+                                    # 检查是否有备用客户端在服务
+                                    if client_id in self.client_backup_mapping:
+                                        print(f"[SERVER] 客户端 {client_id} 重新上线，但备用客户端正在服务，等待客户端主动复活")
+                                    else:
+                                        # 没有备用客户端，直接恢复状态
+                                        self.client_registry[client_id]["status"] = "idle"
+                                        print(f"[SERVER] 客户端 {client_id} 重新上线，状态已恢复")
+                        
+                        # 重置超时计数
                         if client_id in self.client_timeout_counts:
                             del self.client_timeout_counts[client_id]
                 
@@ -949,6 +1047,8 @@ class DistributedServerCore:
                 
             except Exception as e:
                 print(f"[SERVER] 状态监控出错: {e}")
+                import traceback
+                traceback.print_exc()
                 await asyncio.sleep(self.status_check_interval)
     
     async def ensure_backup_clients(self):

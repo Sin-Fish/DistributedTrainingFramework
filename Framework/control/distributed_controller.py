@@ -36,6 +36,19 @@ class DistributedTrainingController:
         
         # 跟踪客户端容器
         self.client_containers: List[str] = []
+
+    def _gpu_available(self) -> bool:
+        """检测宿主机是否有可用 GPU（通过 nvidia-smi）"""
+        try:
+            result = subprocess.run(
+                ["nvidia-smi"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=3
+            )
+            return result.returncode == 0
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            return False
     
     def check_docker(self) -> bool:
         """检查 Docker 是否运行"""

@@ -184,32 +184,57 @@ class CommunicationModule:
             print(f"[CLIENT] 等待就位检查时发生错误: {e}")
             return False
 
-    def wait_for_training_start(self):
-        """等待服务器训练开始指令"""
+    def wait_for_training_start(self, max_retries=5):
+        """等待服务器训练开始指令（支持重试）"""
         print("[CLIENT] 等待服务器训练开始指令...")
         
-        try:
-            response = requests.get(
-                f"{self.server_url}/api/training/wait",
-                params={"client_id": self.client_id},
-                timeout=60  # 1分钟超时
-            )
-            
-            if response.status_code == 200:
-                data = response.json()
-                if data.get("status") == "training_start":
-                    print(f"[CLIENT] 收到服务器训练开始指令!")
-                    return data
-                else:
-                    print(f"[CLIENT] 未收到训练开始指令: {data}")
-                    return None
-            else:
-                print(f"[CLIENT] 等待训练开始失败: {response.status_code}")
-                return None
+        for attempt in range(max_retries):
+            try:
+                # 使用更长的超时时间（5分钟），因为服务器可能需要提取数据分片
+                response = requests.get(
+                    f"{self.server_url}/api/training/wait",
+                    params={"client_id": self.client_id},
+                    timeout=300  # 5分钟超时，给服务器足够时间提取数据分片
+                )
                 
-        except Exception as e:
-            print(f"[CLIENT] 等待训练开始时发生错误: {e}")
-            return None
+                if response.status_code == 200:
+                    data = response.json()
+                    if data.get("status") == "training_start":
+                        print(f"[CLIENT] 收到服务器训练开始指令!")
+                        return data
+                    elif data.get("status") == "timeout":
+                        # 服务器端超时，继续重试
+                        print(f"[CLIENT] 等待超时，重试中... ({attempt + 1}/{max_retries})")
+                        continue
+                    else:
+                        print(f"[CLIENT] 未收到训练开始指令: {data}")
+                        return None
+                else:
+                    print(f"[CLIENT] 等待训练开始失败: {response.status_code}")
+                    if attempt < max_retries - 1:
+                        print(f"[CLIENT] 重试中... ({attempt + 1}/{max_retries})")
+                        time.sleep(5)  # 等待5秒后重试
+                        continue
+                    return None
+                    
+            except requests.exceptions.Timeout:
+                print(f"[CLIENT] 等待超时，重试中... ({attempt + 1}/{max_retries})")
+                if attempt < max_retries - 1:
+                    time.sleep(5)  # 等待5秒后重试
+                    continue
+                else:
+                    print(f"[CLIENT] 等待训练开始时超时（已重试 {max_retries} 次）")
+                    return None
+            except Exception as e:
+                print(f"[CLIENT] 等待训练开始时发生错误: {e}")
+                if attempt < max_retries - 1:
+                    print(f"[CLIENT] 重试中... ({attempt + 1}/{max_retries})")
+                    time.sleep(5)  # 等待5秒后重试
+                    continue
+                return None
+        
+        print(f"[CLIENT] 等待训练开始失败（已重试 {max_retries} 次）")
+        return None
     
     def submit_model_updates(self, local_model: nn.Module, current_round: int, epochs: int, data_size: int) -> bool:
         """提交模型更新到服务器（分布式训练只有一个模型）"""

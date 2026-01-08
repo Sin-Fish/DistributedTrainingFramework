@@ -15,7 +15,11 @@ RUN apt-get update && apt-get install -y \
 # 复制客户端依赖文件
 COPY Framework/client/requirements.txt /app/requirements-client.txt
 
-# 安装Python依赖（使用清华镜像源加速）
+# 优先安装带 CUDA 的 torch/vision/audio（cu118 包含 CUDA 运行时）
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cu118 \
+    torch==2.2.2+cu118 torchvision==0.17.2+cu118 torchaudio==2.2.2+cu118
+
+# 安装其余依赖（使用清华镜像源加速）
 RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r /app/requirements-client.txt || \
     pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ -r /app/requirements-client.txt || \
     pip install --no-cache-dir -r /app/requirements-client.txt
