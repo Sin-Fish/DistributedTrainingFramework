@@ -6,6 +6,7 @@ import hashlib
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import numpy as np
 import requests
@@ -18,6 +19,15 @@ class DistributedServerAPI:
     def __init__(self):
         self.app = FastAPI(title="分布式训练服务器", version="1.0")
         self.core = DistributedServerCore()
+        
+        # 配置 CORS
+        self.app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],  # 允许所有来源，生产环境应该限制为特定域名
+            allow_credentials=True,
+            allow_methods=["*"],  # 允许所有 HTTP 方法
+            allow_headers=["*"],  # 允许所有请求头
+        )
         
         # 添加启动和关闭事件处理器
         @self.app.on_event("startup")

@@ -4,18 +4,18 @@
  */
 import axios from 'axios'
 
-// 训练服务器 API 实例（端口 8000）
+// 训练服务器 API 实例（通过 Vue 代理访问，避免 CORS）
 const trainingApi = axios.create({
-  baseURL: process.env.VUE_APP_TRAINING_API_URL || 'http://localhost:8000',
+  baseURL: process.env.VUE_APP_TRAINING_API_URL || '',  // 使用相对路径，通过代理
   timeout: 30000,
   headers: {
     'Content-Type': 'application/json'
   }
 })
 
-// 进程管理服务 API 实例（端口 8001）
+// 进程管理服务 API 实例（通过 Vue 代理访问，避免 CORS）
 const processApi = axios.create({
-  baseURL: process.env.VUE_APP_PROCESS_API_URL || 'http://localhost:8001',
+  baseURL: process.env.VUE_APP_PROCESS_API_URL || '',  // 使用相对路径，通过代理
   timeout: 30000,
   headers: {
     'Content-Type': 'application/json'

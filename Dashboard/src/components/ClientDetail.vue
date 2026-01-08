@@ -145,7 +145,7 @@
 
 <script>
 import { mapState } from 'vuex'
-import { InfoFilled, VideoPlay, VideoPause, VideoStop } from '@element-plus/icons-vue'
+import { InfoFilled, VideoPlay, VideoPause, TurnOff as VideoStopIcon } from '@element-plus/icons-vue'
 import * as echarts from 'echarts'
 
 export default {
@@ -154,7 +154,7 @@ export default {
     InfoFilled,
     VideoPlay,
     VideoPause,
-    VideoStop
+    VideoStop: VideoStopIcon
   },
   props: {
     clientId: {

@@ -177,12 +177,12 @@
 
 <script>
 import { 
-  Server, 
+  Monitor as ServerIcon,  // Server 图标不存在，使用 Monitor 替代
   Monitor, 
   Setting, 
   Document, 
   VideoPlay, 
-  VideoStop, 
+  TurnOff as VideoStopIcon,  // VideoStop 图标不存在，使用 TurnOff 替代
   Refresh, 
   List, 
   Link as ConnectionIcon, 
@@ -193,12 +193,12 @@ import api from '../services/api'
 export default {
   name: 'ControlPanel',
   components: {
-    Server,
+    Server: ServerIcon,
     Monitor,
     Setting,
     Document,
     VideoPlay,
-    VideoStop,
+    VideoStop: VideoStopIcon,
     Refresh,
     List,
     Connection: ConnectionIcon,
