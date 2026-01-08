@@ -235,41 +235,51 @@ class TrainingModule:
         
         # 创建进度条
         num_batches = len(self.train_loader)
+        print(f"[TRAINING] 开始训练，总batch数: {num_batches}")
         pbar = tqdm(
             enumerate(self.train_loader),
             total=num_batches,
             desc=f"Epoch {epoch_num}/{total_epochs}",
             unit="batch",
             ncols=100,
-            leave=True
+            leave=True,
+            mininterval=0.1,  # 最小更新间隔0.1秒，确保进度条及时更新
+            maxinterval=1.0   # 最大更新间隔1秒
         )
         
         for batch_idx, batch in pbar:
-            # 使用训练策略执行训练步骤（自动执行反向传播和参数更新）
-            metrics = self.strategy_instance.train_step(
-                self.local_model, batch, self.device, strategy_config, self.optimizer
-            )
-            
-            # 获取loss值（策略已执行反向传播）
-            loss_value = metrics.get("loss_value", metrics.get("loss"))
-            if isinstance(loss_value, torch.Tensor):
-                loss_value = loss_value.item()
-            
-            total_loss += loss_value
-            batch_count += 1
-            
-            # 更新进度条显示
-            current_avg_loss = total_loss / batch_count
-            postfix = {
-                'loss': f'{current_avg_loss:.6f}',
-                'batch': f'{batch_idx+1}/{num_batches}'
-            }
-            
-            # 定期清理GPU缓存（每10个batch）以减少内存占用
-            if self.device.type == "cuda" and batch_idx % 10 == 0:
-                torch.cuda.empty_cache()
-            
-            pbar.set_postfix(postfix)
+            try:
+                # 使用训练策略执行训练步骤（自动执行反向传播和参数更新）
+                metrics = self.strategy_instance.train_step(
+                    self.local_model, batch, self.device, strategy_config, self.optimizer
+                )
+                
+                # 获取loss值（策略已执行反向传播）
+                loss_value = metrics.get("loss_value", metrics.get("loss"))
+                if isinstance(loss_value, torch.Tensor):
+                    loss_value = loss_value.item()
+                
+                total_loss += loss_value
+                batch_count += 1
+                
+                # 更新进度条显示（每个batch都更新）
+                current_avg_loss = total_loss / batch_count
+                postfix = {
+                    'loss': f'{current_avg_loss:.6f}',
+                    'batch': f'{batch_idx+1}/{num_batches}'
+                }
+                # 使用refresh=True确保进度条及时更新
+                pbar.set_postfix(postfix, refresh=True)
+                
+                # 定期清理GPU缓存（每10个batch）以减少内存占用
+                if self.device.type == "cuda" and batch_idx % 10 == 0:
+                    torch.cuda.empty_cache()
+                    
+            except Exception as e:
+                print(f"[TRAINING] 训练步骤出错 (batch {batch_idx}): {e}")
+                import traceback
+                traceback.print_exc()
+                raise
         
         pbar.close()
         avg_loss = total_loss / batch_count if batch_count > 0 else 0.0

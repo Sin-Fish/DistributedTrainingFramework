@@ -80,17 +80,20 @@ class LocalTensorPackDataset(Dataset):
         return int(self.images.shape[0])
 
     def __getitem__(self, idx):
+        # 直接从numpy数组切片（numpy的fancy indexing很快）
         img = self.images[idx]
         
         if self.is_preprocessed:
             # 数据已经预处理（resize + normalize），直接转换为tensor即可
             # img 已经是float32，且已经normalize到[-1, 1]
+            # 使用torch.from_numpy创建tensor（对于预处理好的数据，直接使用即可）
+            # 注意：torch.from_numpy会创建共享内存的tensor，如果需要复制可以使用.clone()
             if img.ndim == 2:
                 # MNIST: [H, W] -> [1, H, W]
-                x = torch.from_numpy(img).unsqueeze(0)
+                x = torch.from_numpy(img.copy()).unsqueeze(0)  # copy()避免共享内存问题
             elif img.ndim == 3:
                 # CIFAR10: [H, W, C] -> [C, H, W]
-                x = torch.from_numpy(img).permute(2, 0, 1)
+                x = torch.from_numpy(img.copy()).permute(2, 0, 1)
             else:
                 raise ValueError(f"Unsupported image ndim: {img.ndim}")
         else:

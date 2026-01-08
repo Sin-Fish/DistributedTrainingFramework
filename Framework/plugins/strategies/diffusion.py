@@ -125,11 +125,22 @@ class DiffusionTrainingStrategy(ITrainingStrategy):
             optimizer.step()
         
         # 计算其他指标（在反向传播之后，避免重复计算）
+        # 注意：只在需要时调用.item()，减少GPU同步次数
+        loss_value = loss.item()  # 只同步一次
+        
+        # 如果需要详细指标，计算它们（但会增加GPU同步）
+        # 为了性能，可以只返回loss，其他指标可选
         metrics = {
-            "loss": loss.item(),
-            "mse_loss": F.mse_loss(predicted_noise.detach(), noise).item(),
-            "l1_loss": F.l1_loss(predicted_noise.detach(), noise).item()
+            "loss": loss_value,
+            "loss_value": loss_value  # 兼容性
         }
+        
+        # 可选：计算详细指标（会增加GPU同步，可能影响性能）
+        # 只在需要时启用
+        if config.get("detailed_metrics", False):
+            with torch.no_grad():
+                metrics["mse_loss"] = F.mse_loss(predicted_noise.detach(), noise).item()
+                metrics["l1_loss"] = F.l1_loss(predicted_noise.detach(), noise).item()
         
         return metrics
     
