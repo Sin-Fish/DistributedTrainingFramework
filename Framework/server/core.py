@@ -289,12 +289,21 @@ class DistributedServerCore:
         for i, (client_id, shard) in enumerate(zip(ready_clients, data_shards)):
             print(f"[SERVER] 客户端 {client_id}: 数据索引 {shard['start']}-{shard['end']} (共 {shard['size']} 个样本)")
         
-        # 为每个客户端分配数据分片
+        # 为每个客户端分配数据分片，并提取实际数据
         client_data_shards = {}
         for client_id, shard in zip(ready_clients, data_shards):
+            indices = list(range(shard["start"], shard["end"]))
+            # 提取实际数据分片（保存到临时文件）
+            shard_path = await self._extract_data_shard(
+                dataset_type, 
+                dataset_config.get("config", {}), 
+                indices, 
+                client_id
+            )
             client_data_shards[client_id] = {
-                "indices": list(range(shard["start"], shard["end"])),
-                "size": shard["size"]
+                "indices": indices,
+                "size": shard["size"],
+                "shard_path": shard_path  # 数据分片文件路径
             }
         
         # 更新训练信息，包含数据分片
@@ -497,6 +506,84 @@ class DistributedServerCore:
             "anime": 10000  # 示例值
         }
         return default_sizes.get(dataset_type, 10000)
+    
+    async def _extract_data_shard(self, dataset_type: str, dataset_config: Dict[str, Any], 
+                                   indices: List[int], client_id: str) -> str:
+        """
+        提取数据分片并保存到临时文件
+        
+        Args:
+            dataset_type: 数据集类型
+            dataset_config: 数据集配置
+            indices: 数据索引列表
+            client_id: 客户端ID
+            
+        Returns:
+            数据分片文件路径
+        """
+        import pickle
+        import numpy as np
+        import os
+        from pathlib import Path
+        
+        # 创建临时目录存储数据分片
+        shards_dir = Path(__file__).parent.parent.parent / "data_shards"
+        shards_dir.mkdir(parents=True, exist_ok=True)
+        
+        # 获取数据集插件
+        dataset_class = self.plugin_manager.registry.get_dataset(dataset_type)
+        if dataset_class is None:
+            raise ValueError(f"未找到数据集插件: {dataset_type}")
+        
+        dataset_instance = dataset_class()
+        
+        # 创建完整数据集（仅用于提取数据）
+        full_dataloader = dataset_instance.create_dataloader(dataset_config, indices=None)
+        full_dataset = full_dataloader.dataset
+        
+        # 提取指定索引的数据
+        shard_data = []
+        print(f"[SERVER] 开始提取数据分片，共 {len(indices)} 个样本...")
+        for i, idx in enumerate(indices):
+            try:
+                # 获取数据项（图像和标签）
+                data_item = full_dataset[idx]
+                # 将tensor转换为numpy数组以便序列化
+                if isinstance(data_item, tuple):
+                    # (image, label) 格式
+                    image, label = data_item
+                    if hasattr(image, 'cpu'):
+                        image = image.cpu().numpy()
+                    if hasattr(label, 'cpu'):
+                        label = label.cpu().numpy() if hasattr(label, 'numpy') else label.item()
+                    shard_data.append((image, label))
+                else:
+                    # 单个tensor
+                    if hasattr(data_item, 'cpu'):
+                        shard_data.append(data_item.cpu().numpy())
+                    else:
+                        shard_data.append(data_item)
+                
+                if (i + 1) % 1000 == 0:
+                    print(f"[SERVER] 已提取 {i + 1}/{len(indices)} 个样本...")
+            except Exception as e:
+                print(f"[SERVER] 警告: 提取索引 {idx} 的数据时出错: {e}")
+        
+        # 保存到文件（使用pickle）
+        shard_filename = f"{dataset_type}_{client_id}_{indices[0]}_{indices[-1]}.pkl"
+        shard_path = shards_dir / shard_filename
+        
+        with open(shard_path, 'wb') as f:
+            pickle.dump({
+                "dataset_type": dataset_type,
+                "indices": indices,
+                "data": shard_data,
+                "data_info": dataset_instance.get_data_info()
+            }, f)
+        
+        file_size_mb = os.path.getsize(shard_path) / (1024 * 1024)
+        print(f"[SERVER] ✓ 已提取数据分片: {shard_path} (共 {len(shard_data)} 个样本, {file_size_mb:.2f} MB)")
+        return str(shard_path)
     
     def _calculate_data_shards(self, dataset_size: int, num_clients: int) -> List[Dict[str, int]]:
         """

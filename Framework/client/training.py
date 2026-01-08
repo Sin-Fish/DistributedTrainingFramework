@@ -73,7 +73,43 @@ class TrainingModule:
             raise ValueError(f"未找到训练策略插件: {strategy_name}")
         
         self.strategy_instance = strategy_class()
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        
+        # 设备选择：优先使用配置中的设备，否则自动检测
+        strategy_config = training_config.get("config", {})
+        device_name = strategy_config.get("device", None)
+        
+        print(f"[TRAINING] 初始化设备，配置中的device设置: {device_name}")
+        print(f"[TRAINING] CUDA可用性检查: {torch.cuda.is_available()}")
+        
+        if device_name:
+            # 如果配置中指定了设备
+            if device_name.startswith("cuda"):
+                if torch.cuda.is_available():
+                    if ":" in device_name:
+                        # 指定了GPU索引，如 "cuda:0"
+                        self.device = torch.device(device_name)
+                    else:
+                        # 使用默认GPU
+                        self.device = torch.device("cuda")
+                    print(f"[TRAINING] ✓ 使用配置指定的设备: {self.device}")
+                    print(f"[TRAINING]   GPU名称: {torch.cuda.get_device_name(self.device.index or 0)}")
+                    print(f"[TRAINING]   CUDA版本: {torch.version.cuda}")
+                else:
+                    print(f"[TRAINING] ⚠️  警告: 配置中指定了 {device_name}，但CUDA不可用，回退到CPU")
+                    self.device = torch.device("cpu")
+            else:
+                self.device = torch.device(device_name)
+                print(f"[TRAINING] ✓ 使用配置指定的设备: {self.device}")
+        else:
+            # 自动检测
+            if torch.cuda.is_available():
+                self.device = torch.device("cuda")
+                print(f"[TRAINING] ✓ 自动检测到CUDA，使用GPU: {torch.cuda.get_device_name(0)}")
+                print(f"[TRAINING]   CUDA版本: {torch.version.cuda}")
+                print(f"[TRAINING]   可用GPU数量: {torch.cuda.device_count()}")
+            else:
+                self.device = torch.device("cpu")
+                print(f"[TRAINING] ⚠️  未检测到CUDA，使用CPU")
     
     def setup_training(self, model: nn.Module, train_loader: DataLoader, 
                       config: Dict[str, Any] = None):
@@ -112,9 +148,43 @@ class TrainingModule:
         scheduler = self.strategy_instance.create_scheduler(self.optimizer, strategy_config)
         self.scheduler = scheduler
         
+        # 如果设备还未初始化，在这里初始化（优先从配置读取）
+        if self.device is None:
+            device_name = strategy_config.get("device", None)
+            if device_name:
+                # 如果配置中指定了设备
+                if device_name.startswith("cuda"):
+                    if torch.cuda.is_available():
+                        if ":" in device_name:
+                            # 指定了GPU索引，如 "cuda:0"
+                            self.device = torch.device(device_name)
+                        else:
+                            # 使用默认GPU
+                            self.device = torch.device("cuda")
+                        print(f"[TRAINING] 使用配置指定的设备: {self.device}")
+                    else:
+                        print(f"[TRAINING] 警告: 配置中指定了 {device_name}，但CUDA不可用，回退到CPU")
+                        self.device = torch.device("cpu")
+                else:
+                    self.device = torch.device(device_name)
+                    print(f"[TRAINING] 使用配置指定的设备: {self.device}")
+            else:
+                # 自动检测
+                if torch.cuda.is_available():
+                    self.device = torch.device("cuda")
+                    print(f"[TRAINING] 检测到CUDA，使用GPU: {torch.cuda.get_device_name(0)}")
+                    print(f"[TRAINING] CUDA版本: {torch.version.cuda}")
+                    print(f"[TRAINING] 可用GPU数量: {torch.cuda.device_count()}")
+                else:
+                    self.device = torch.device("cpu")
+                    print(f"[TRAINING] 未检测到CUDA，使用CPU")
+        
         print(f"[CLIENT] 训练环境设置完成:")
         print(f"[CLIENT]   - 模型: {type(model).__name__}")
         print(f"[CLIENT]   - 设备: {self.device}")
+        if self.device.type == "cuda":
+            print(f"[CLIENT]     GPU: {torch.cuda.get_device_name(self.device.index or 0)}")
+            print(f"[CLIENT]     CUDA版本: {torch.version.cuda}")
         print(f"[CLIENT]   - 数据量: {self.data_size}")
         print(f"[CLIENT]   - 优化器: {type(self.optimizer).__name__}")
         if self.scheduler:

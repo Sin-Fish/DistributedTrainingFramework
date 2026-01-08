@@ -22,6 +22,7 @@ dataset:
 training:
   strategy: "diffusion"  # 插件名称
   config:
+    device: "cuda"  # 训练设备: "cuda", "cuda:0", "cpu" (留空则自动检测)
     timesteps: 1000
     epochs_per_round: 3
     learning_rate: 2e-4

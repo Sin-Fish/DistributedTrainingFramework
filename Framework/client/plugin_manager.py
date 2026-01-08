@@ -74,12 +74,13 @@ class ClientPluginManager:
         print(f"[PLUGIN_MANAGER] 已创建模型: {model_type}")
         return self.model
     
-    def create_dataloader(self, indices: Optional[List[int]] = None) -> DataLoader:
+    def create_dataloader(self, indices: Optional[List[int]] = None, local_shard_path: Optional[str] = None) -> DataLoader:
         """
         创建数据加载器
         
         Args:
-            indices: 可选的数据索引列表，用于数据分片
+            indices: 可选的数据索引列表，用于数据分片（如果local_shard_path为None）
+            local_shard_path: 本地数据分片文件路径（优先使用）
             
         Returns:
             数据加载器
@@ -87,7 +88,11 @@ class ClientPluginManager:
         dataset_config = ConfigLoader.get_dataset_config(self.config)
         dataset_type = dataset_config.get("type", "mnist")
         
-        # 获取数据集插件
+        # 如果提供了本地分片文件路径，从文件加载
+        if local_shard_path:
+            return self._create_dataloader_from_shard(local_shard_path, dataset_config.get("config", {}))
+        
+        # 否则使用索引模式（会加载完整数据集，然后取子集）
         dataset_class = self.registry.get_dataset(dataset_type)
         if dataset_class is None:
             raise ValueError(f"未找到数据集插件: {dataset_type}")
@@ -103,6 +108,70 @@ class ClientPluginManager:
             print(f"[PLUGIN_MANAGER] 已创建数据加载器: {dataset_type} (使用数据分片: {len(indices)} 个样本)")
         else:
             print(f"[PLUGIN_MANAGER] 已创建数据加载器: {dataset_type}")
+        return self.dataloader
+    
+    def _create_dataloader_from_shard(self, shard_path: str, config: Dict[str, Any]) -> DataLoader:
+        """
+        从本地分片文件创建数据加载器
+        
+        Args:
+            shard_path: 本地分片文件路径
+            config: 数据集配置
+            
+        Returns:
+            数据加载器
+        """
+        import pickle
+        import torch
+        import numpy as np
+        from torch.utils.data import Dataset, DataLoader
+        
+        # 加载分片文件
+        print(f"[PLUGIN_MANAGER] 从本地分片文件加载数据: {shard_path}")
+        with open(shard_path, 'rb') as f:
+            shard_data = pickle.load(f)
+        
+        data_items = shard_data["data"]
+        data_info = shard_data.get("data_info", {})
+        
+        # 创建本地数据集类
+        class LocalShardDataset(Dataset):
+            def __init__(self, data_items):
+                self.data_items = data_items
+            
+            def __len__(self):
+                return len(self.data_items)
+            
+            def __getitem__(self, idx):
+                item = self.data_items[idx]
+                if isinstance(item, tuple):
+                    image, label = item
+                    # 转换为tensor
+                    if isinstance(image, np.ndarray):
+                        image = torch.from_numpy(image).float()
+                    if isinstance(label, np.ndarray):
+                        label = torch.from_numpy(label).long() if label.dtype == np.int64 else label.item()
+                    return image, label
+                else:
+                    if isinstance(item, np.ndarray):
+                        return torch.from_numpy(item).float()
+                    return item
+        
+        # 创建数据集
+        local_dataset = LocalShardDataset(data_items)
+        
+        # 创建数据加载器
+        batch_size = config.get("batch_size", 256)
+        num_workers = config.get("num_workers", 4)
+        
+        self.dataloader = DataLoader(
+            local_dataset,
+            batch_size=batch_size,
+            shuffle=True,
+            num_workers=num_workers
+        )
+        
+        print(f"[PLUGIN_MANAGER] ✓ 已从本地分片文件创建数据加载器: {len(data_items)} 个样本")
         return self.dataloader
     
     def get_data_info(self) -> Dict[str, Any]:

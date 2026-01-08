@@ -284,7 +284,30 @@ class DistributedClient:
         # 从训练信息中提取数据分片（服务器统一分发）
         data_shards = training_info.get("data_shards", {})
         client_data_shard = data_shards.get(self.client_id, {})
+        shard_path = client_data_shard.get("shard_path")
         data_indices = client_data_shard.get("indices")
+        
+        # 下载数据分片到本地
+        local_shard_path = None
+        if shard_path:
+            # 创建本地临时目录存储数据分片
+            import os
+            local_shards_dir = os.path.join(os.path.dirname(__file__), "..", "..", "local_data_shards")
+            os.makedirs(local_shards_dir, exist_ok=True)
+            
+            # 本地文件名（使用客户端ID和数据集类型）
+            dataset_type = self.config.get("dataset", {}).get("type", "unknown")
+            local_filename = f"{dataset_type}_{self.client_id}.pkl"
+            local_shard_path = os.path.join(local_shards_dir, local_filename)
+            
+            # 下载数据分片
+            if self.communication.download_data_shard(shard_path, local_shard_path):
+                print(f"[CLIENT] ✓ 数据分片已下载到本地: {local_shard_path}")
+            else:
+                print(f"[CLIENT] ⚠️  数据分片下载失败，将使用索引模式（会加载完整数据集）")
+                local_shard_path = None
+        else:
+            print(f"[CLIENT] ⚠️  警告: 未收到数据分片路径，将使用索引模式（会加载完整数据集）")
         
         if data_indices:
             print(f"[CLIENT] ✓ 使用服务器分配的数据分片: {len(data_indices)} 个样本 (索引范围: {min(data_indices) if data_indices else 0}-{max(data_indices) if data_indices else 0})")
@@ -293,7 +316,11 @@ class DistributedClient:
         
         # 使用插件系统创建模型和数据加载器
         model = self.plugin_manager.create_model()
-        train_loader = self.plugin_manager.create_dataloader(indices=data_indices)
+        # 如果成功下载了数据分片，使用本地分片文件；否则使用索引模式
+        train_loader = self.plugin_manager.create_dataloader(
+            indices=data_indices if local_shard_path is None else None,
+            local_shard_path=local_shard_path
+        )
         
         # 设置训练环境
         self.training.setup_training(model, train_loader, self.config)
@@ -401,6 +428,31 @@ if __name__ == "__main__":
         print(f"[CLIENT]   - Python 路径: {sys.executable}")
         print(f"[CLIENT]   - PyTorch 路径: {torch.__file__}")
         print(f"[CLIENT]   - CUDA 可用: {torch.cuda.is_available()}")
+        
+        # 详细检查CUDA状态
+        if "+cpu" in torch.__version__:
+            print(f"[CLIENT]   ⚠️  检测到CPU版本的PyTorch ({torch.__version__})")
+            print(f"[CLIENT]     需要在当前Python环境中安装CUDA版本的PyTorch")
+            print(f"[CLIENT]     命令: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124")
+        elif "cu" in torch.__version__:
+            cuda_version_in_name = torch.__version__.split("+")[-1] if "+" in torch.__version__ else "未知"
+            print(f"[CLIENT]   ✓ PyTorch包含CUDA支持: {cuda_version_in_name}")
+        
+        if torch.cuda.is_available():
+            print(f"[CLIENT]   - CUDA 版本: {torch.version.cuda}")
+            print(f"[CLIENT]   - GPU 数量: {torch.cuda.device_count()}")
+            for i in range(torch.cuda.device_count()):
+                print(f"[CLIENT]     GPU {i}: {torch.cuda.get_device_name(i)}")
+                print(f"[CLIENT]       显存: {torch.cuda.get_device_properties(i).total_memory / 1024**3:.2f} GB")
+        else:
+            print(f"[CLIENT]   ⚠️  未检测到CUDA，将使用CPU训练（速度较慢）")
+            if "+cpu" not in torch.__version__:
+                print(f"[CLIENT]     可能是CUDA驱动或cuDNN未正确安装")
+                print(f"[CLIENT]     请检查: nvidia-smi 是否显示GPU")
+            else:
+                print(f"[CLIENT]     当前PyTorch版本为CPU版本，需要重新安装CUDA版本")
+                print(f"[CLIENT]     卸载命令: pip uninstall torch torchvision torchaudio -y")
+                print(f"[CLIENT]     安装命令: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124")
     except ImportError as e:
         print(f"[CLIENT] ❌ PyTorch 未安装或导入失败: {e}")
         print(f"[CLIENT]   请检查 Docker 镜像是否正确安装了 PyTorch")

@@ -312,6 +312,46 @@ class CommunicationModule:
         # 对于其他类型（str, int, float, bool, None），直接返回
         return obj
 
+    def download_data_shard(self, shard_path: str, local_save_path: str) -> bool:
+        """
+        从服务器下载数据分片
+        
+        Args:
+            shard_path: 服务器上的分片文件路径（用于API调用）
+            local_save_path: 本地保存路径
+            
+        Returns:
+            是否下载成功
+        """
+        import os
+        
+        print(f"[CLIENT] 开始下载数据分片...")
+        try:
+            response = requests.get(
+                f"{self.server_url}/api/data/download-shard",
+                params={"client_id": self.client_id},
+                timeout=300  # 5分钟超时（大型数据集可能需要较长时间）
+            )
+            
+            if response.status_code == 200:
+                # 确保目录存在
+                os.makedirs(os.path.dirname(local_save_path), exist_ok=True)
+                
+                # 保存文件
+                with open(local_save_path, 'wb') as f:
+                    f.write(response.content)
+                
+                file_size_mb = os.path.getsize(local_save_path) / (1024 * 1024)
+                print(f"[CLIENT] ✓ 数据分片下载成功: {local_save_path} ({file_size_mb:.2f} MB)")
+                return True
+            else:
+                print(f"[CLIENT] ✗ 数据分片下载失败: {response.status_code} - {response.text}")
+                return False
+                
+        except Exception as e:
+            print(f"[CLIENT] ✗ 下载数据分片时发生错误: {e}")
+            return False
+    
     def start_heartbeat(self, interval: int = 30):
         """启动心跳线程"""
         self.current_status = "idle"  # 添加一个状态变量来跟踪当前状态

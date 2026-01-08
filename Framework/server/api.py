@@ -192,3 +192,30 @@ class DistributedServerAPI:
             """手动触发模型聚合"""
             return await self.core.perform_distributed_aggregation()
         
+        @self.app.get("/api/data/download-shard")
+        async def download_data_shard(client_id: str = Query(..., description="客户端ID")):
+            """客户端下载数据分片"""
+            from fastapi.responses import FileResponse
+            import os
+            
+            # 检查客户端是否已注册
+            if client_id not in self.core.client_registry:
+                raise HTTPException(status_code=404, detail="客户端未注册")
+            
+            # 获取客户端的数据分片路径
+            client_info = self.core.client_registry.get(client_id, {})
+            training_info = client_info.get("training_info", {})
+            data_shards = training_info.get("data_shards", {})
+            client_shard = data_shards.get(client_id, {})
+            
+            shard_path = client_shard.get("shard_path")
+            if not shard_path or not os.path.exists(shard_path):
+                raise HTTPException(status_code=404, detail="数据分片未找到")
+            
+            # 返回文件
+            return FileResponse(
+                shard_path,
+                media_type='application/octet-stream',
+                filename=os.path.basename(shard_path)
+            )
+        
