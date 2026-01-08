@@ -4,17 +4,29 @@
  */
 import axios from 'axios'
 
-// 创建axios实例
-const api = axios.create({
-  baseURL: process.env.VUE_APP_API_BASE_URL || 'http://localhost:8000',
+// 训练服务器 API 实例（端口 8000）
+const trainingApi = axios.create({
+  baseURL: process.env.VUE_APP_TRAINING_API_URL || 'http://localhost:8000',
   timeout: 30000,
   headers: {
     'Content-Type': 'application/json'
   }
 })
 
-// 请求拦截器
-api.interceptors.request.use(
+// 进程管理服务 API 实例（端口 8001）
+const processApi = axios.create({
+  baseURL: process.env.VUE_APP_PROCESS_API_URL || 'http://localhost:8001',
+  timeout: 30000,
+  headers: {
+    'Content-Type': 'application/json'
+  }
+})
+
+// 为了向后兼容，保留默认 api 实例（指向训练服务器）
+const api = trainingApi
+
+// 请求拦截器（训练服务器）
+trainingApi.interceptors.request.use(
   config => {
     return config
   },
@@ -23,28 +35,52 @@ api.interceptors.request.use(
   }
 )
 
-// 响应拦截器
-api.interceptors.response.use(
+// 响应拦截器（训练服务器）
+trainingApi.interceptors.response.use(
   response => {
     return response.data
   },
   error => {
-    console.error('API请求错误:', error)
+    console.error('训练服务器API请求错误:', error)
     return Promise.reject(error)
   }
 )
 
+// 请求拦截器（进程管理服务）
+processApi.interceptors.request.use(
+  config => {
+    return config
+  },
+  error => {
+    return Promise.reject(error)
+  }
+)
+
+// 响应拦截器（进程管理服务）
+processApi.interceptors.response.use(
+  response => {
+    return response.data
+  },
+  error => {
+    console.error('进程管理服务API请求错误:', error)
+    return Promise.reject(error)
+  }
+)
+
+// 为了向后兼容，保留默认拦截器
+api.interceptors = trainingApi.interceptors
+
 export default {
-  // 获取服务器状态
+  // 获取服务器状态（训练服务器）
   async getServerStatus() {
     try {
       // 先尝试获取详细状态
       let data
       try {
-        data = await api.get('/api/system/status')
+        data = await trainingApi.get('/api/system/status')
       } catch (e) {
         // 如果详细状态接口不存在，使用基础接口
-        data = await api.get('/')
+        data = await trainingApi.get('/')
       }
       
       return {
@@ -131,12 +167,12 @@ export default {
 
   // ==================== 进程管理API ====================
   
-  // 启动服务器进程
+  // 启动服务器进程（使用进程管理服务）
   async startServerProcess(host = '0.0.0.0', port = 8000, configPath = null) {
     try {
       const params = { host, port }
       if (configPath) params.config_path = configPath
-      const data = await api.post('/api/process/server/start', null, { params })
+      const data = await processApi.post('/api/process/server/start', null, { params })
       return data
     } catch (error) {
       console.error('启动服务器进程失败:', error)
@@ -144,10 +180,10 @@ export default {
     }
   },
 
-  // 停止服务器进程
+  // 停止服务器进程（使用进程管理服务）
   async stopServerProcess() {
     try {
-      const data = await api.post('/api/process/server/stop')
+      const data = await processApi.post('/api/process/server/stop')
       return data
     } catch (error) {
       console.error('停止服务器进程失败:', error)
@@ -155,13 +191,13 @@ export default {
     }
   },
 
-  // 启动客户端进程
+  // 启动客户端进程（使用进程管理服务）
   async startClientProcess(clientId, serverUrl, dataPath = null, configPath = null) {
     try {
       const params = { client_id: clientId, server_url: serverUrl }
       if (dataPath) params.data_path = dataPath
       if (configPath) params.config_path = configPath
-      const data = await api.post('/api/process/client/start', null, { params })
+      const data = await processApi.post('/api/process/client/start', null, { params })
       return data
     } catch (error) {
       console.error('启动客户端进程失败:', error)
@@ -169,10 +205,10 @@ export default {
     }
   },
 
-  // 停止客户端进程
+  // 停止客户端进程（使用进程管理服务）
   async stopClientProcess(clientId) {
     try {
-      const data = await api.post('/api/process/client/stop', null, { params: { client_id: clientId } })
+      const data = await processApi.post('/api/process/client/stop', null, { params: { client_id: clientId } })
       return data
     } catch (error) {
       console.error('停止客户端进程失败:', error)
@@ -180,10 +216,10 @@ export default {
     }
   },
 
-  // 列出所有进程
+  // 列出所有进程（使用进程管理服务）
   async listProcesses() {
     try {
-      const data = await api.get('/api/process/list')
+      const data = await processApi.get('/api/process/list')
       return data.processes || []
     } catch (error) {
       console.error('获取进程列表失败:', error)
@@ -191,10 +227,10 @@ export default {
     }
   },
 
-  // 获取进程状态
+  // 获取进程状态（使用进程管理服务）
   async getProcessStatus(processId) {
     try {
-      const data = await api.get('/api/process/status', { params: { process_id: processId } })
+      const data = await processApi.get('/api/process/status', { params: { process_id: processId } })
       return data
     } catch (error) {
       console.error('获取进程状态失败:', error)

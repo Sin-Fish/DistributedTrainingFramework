@@ -7,10 +7,49 @@ module.exports = defineConfig({
   devServer: {
     port: 8080,
     proxy: {
-      '/api': {
+      // 训练服务器 API (端口 8000)
+      '/api/training': {
         target: 'http://localhost:8000',
-        changeOrigin: true
-        // 不重写路径，保留 /api 前缀
+        changeOrigin: true,
+        pathRewrite: {
+          '^/api/training': '/api/training'
+        }
+      },
+      '/api/system': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+        pathRewrite: {
+          '^/api/system': '/api/system'
+        }
+      },
+      '/api/client': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+        pathRewrite: {
+          '^/api/client': '/api/client'
+        }
+      },
+      '/api/data': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+        pathRewrite: {
+          '^/api/data': '/api/data'
+        }
+      },
+      '/api/model': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+        pathRewrite: {
+          '^/api/model': '/api/model'
+        }
+      },
+      // 进程管理服务 API (端口 8001)
+      '/api/process': {
+        target: 'http://localhost:8001',
+        changeOrigin: true,
+        pathRewrite: {
+          '^/api/process': '/api/process'
+        }
       }
     }
   },
