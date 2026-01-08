@@ -73,41 +73,48 @@ class LocalTensorPackDataset(Dataset):
         self.data_info = data_info or {}
         self.image_size = int(self.config.get("image_size", 32))
         self.channels = int(self.data_info.get("channels", 1))
+        # 检查数据是否已经预处理
+        self.is_preprocessed = self.data_info.get("preprocessed", False)
 
     def __len__(self):
         return int(self.images.shape[0])
 
-    def _to_chw_float(self, img_u8: np.ndarray) -> torch.Tensor:
-        # img_u8:
-        # - MNIST: [H, W]
-        # - CIFAR10: [H, W, C]
-        if img_u8.ndim == 2:
-            t = torch.from_numpy(img_u8).unsqueeze(0)  # [1,H,W]
-        elif img_u8.ndim == 3:
-            t = torch.from_numpy(img_u8).permute(2, 0, 1)  # [C,H,W]
-        else:
-            raise ValueError(f"Unsupported image ndim: {img_u8.ndim}")
-        t = t.float().div(255.0)
-        return t
-
     def __getitem__(self, idx):
-        # 直接从numpy数组切片，避免复制（numpy的fancy indexing会创建视图）
         img = self.images[idx]
-        x = self._to_chw_float(img)
-
-        # resize to config image_size（只在需要时resize）
-        if x.shape[-1] != self.image_size or x.shape[-2] != self.image_size:
-            x = F.interpolate(
-                x.unsqueeze(0), 
-                size=(self.image_size, self.image_size), 
-                mode="bilinear", 
-                align_corners=False
-            ).squeeze(0)
-
-        # normalize to [-1, 1] like transforms.Normalize(0.5,0.5)
-        # 注意：不能使用in-place操作，因为会破坏计算图
-        x = (x - 0.5) / 0.5
-
+        
+        if self.is_preprocessed:
+            # 数据已经预处理（resize + normalize），直接转换为tensor即可
+            # img 已经是float32，且已经normalize到[-1, 1]
+            if img.ndim == 2:
+                # MNIST: [H, W] -> [1, H, W]
+                x = torch.from_numpy(img).unsqueeze(0)
+            elif img.ndim == 3:
+                # CIFAR10: [H, W, C] -> [C, H, W]
+                x = torch.from_numpy(img).permute(2, 0, 1)
+            else:
+                raise ValueError(f"Unsupported image ndim: {img.ndim}")
+        else:
+            # 向后兼容：如果数据未预处理，进行实时处理（较慢）
+            # 转换为tensor并normalize
+            if img.ndim == 2:
+                x = torch.from_numpy(img).unsqueeze(0).float().div(255.0)
+            elif img.ndim == 3:
+                x = torch.from_numpy(img).permute(2, 0, 1).float().div(255.0)
+            else:
+                raise ValueError(f"Unsupported image ndim: {img.ndim}")
+            
+            # resize（如果需要）
+            if x.shape[-1] != self.image_size or x.shape[-2] != self.image_size:
+                x = F.interpolate(
+                    x.unsqueeze(0), 
+                    size=(self.image_size, self.image_size), 
+                    mode='bilinear', 
+                    align_corners=False
+                ).squeeze(0)
+            
+            # normalize to [-1, 1]
+            x = (x - 0.5) / 0.5
+        
         if self.labels is None:
             return x
         y = int(self.labels[idx])
@@ -224,6 +231,69 @@ class ClientPluginManager:
             labels = shard_data.get("labels")
             if images is None:
                 raise ValueError("tensor_pack_v1 分片缺少 images")
+            
+            # 检查是否需要resize（在加载时批量处理，避免在__getitem__中逐个处理）
+            target_size = config.get("image_size", 32)
+            original_shape = images.shape
+            need_resize = False
+            
+            if len(original_shape) == 3:  # MNIST: [N, H, W]
+                if original_shape[1] != target_size or original_shape[2] != target_size:
+                    need_resize = True
+            elif len(original_shape) == 4:  # CIFAR10: [N, H, W, C]
+                if original_shape[1] != target_size or original_shape[2] != target_size:
+                    need_resize = True
+            
+            # 批量预处理：resize + normalize，存储为float32，避免在__getitem__中逐个处理
+            print(f"[PLUGIN_MANAGER] 批量预处理数据（resize + normalize）...")
+            import torch
+            
+            # 转换为torch tensor进行批量处理
+            if len(original_shape) == 3:
+                # MNIST: [N, H, W] -> [N, 1, H, W] -> resize -> normalize -> [N, 1, target_size, target_size]
+                images_tensor = torch.from_numpy(images).unsqueeze(1).float()  # [N, 1, H, W]
+                
+                # resize（如果需要）
+                if need_resize:
+                    images_tensor = F.interpolate(
+                        images_tensor, 
+                        size=(target_size, target_size), 
+                        mode='bilinear', 
+                        align_corners=False
+                    )  # [N, 1, target_size, target_size]
+                
+                # 批量normalize: /255.0 -> (x - 0.5) / 0.5
+                images_tensor = images_tensor.div(255.0)  # [0, 1]
+                images_tensor = images_tensor.sub(0.5).div(0.5)  # [-1, 1]
+                
+                # 存储为float32 numpy数组（已经是预处理好的格式）
+                images = images_tensor.squeeze(1).numpy()  # [N, target_size, target_size]
+                del images_tensor
+            else:
+                # CIFAR10: [N, H, W, C] -> [N, C, H, W] -> resize -> normalize -> [N, C, target_size, target_size]
+                images_tensor = torch.from_numpy(images).permute(0, 3, 1, 2).float()  # [N, C, H, W]
+                
+                # resize（如果需要）
+                if need_resize:
+                    images_tensor = F.interpolate(
+                        images_tensor, 
+                        size=(target_size, target_size), 
+                        mode='bilinear', 
+                        align_corners=False
+                    )  # [N, C, target_size, target_size]
+                
+                # 批量normalize
+                images_tensor = images_tensor.div(255.0)  # [0, 1]
+                images_tensor = images_tensor.sub(0.5).div(0.5)  # [-1, 1]
+                
+                # 存储为float32 numpy数组（已经是预处理好的格式）
+                images = images_tensor.permute(0, 2, 3, 1).numpy()  # [N, target_size, target_size, C]
+                del images_tensor
+            
+            # 标记数据已经预处理
+            data_info["preprocessed"] = True
+            data_info["dtype"] = "float32"
+            print(f"[PLUGIN_MANAGER] ✓ 批量预处理完成（数据已resize和normalize）")
             
             # 确保images和labels是numpy数组的引用，而不是复制
             # 然后删除shard_data字典以释放内存
