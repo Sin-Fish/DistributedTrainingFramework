@@ -377,7 +377,7 @@ class CommunicationModule:
             print(f"[CLIENT] ✗ 下载数据分片时发生错误: {e}")
             return False
     
-    def start_heartbeat(self, interval: int = 30):
+    def start_heartbeat(self, interval: int = 15):
         """启动心跳线程"""
         self.current_status = "idle"  # 添加一个状态变量来跟踪当前状态
         

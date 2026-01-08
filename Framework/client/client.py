@@ -214,7 +214,7 @@ class DistributedClient:
             data_size
         )
 
-    def start_heartbeat(self, interval: int = 30):
+    def start_heartbeat(self, interval: int = 15):
         """启动心跳线程"""
         self.communication.start_heartbeat(interval)
     

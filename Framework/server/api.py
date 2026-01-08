@@ -222,6 +222,17 @@ class DistributedServerAPI:
                     "current_round": 0
                 }
         
+        @self.app.post("/api/client/resurrect")
+        async def client_resurrect(client_id: str = Query(..., description="要复活的客户端ID")):
+            """客户端复活请求"""
+            try:
+                result = await self.core.handle_client_resurrect(client_id)
+                return result
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                raise HTTPException(status_code=500, detail=f"处理复活请求时出错: {str(e)}")
+        
         @self.app.post("/api/client/register")
         async def client_register(req: ClientRegister):
             """客户端报到接口"""

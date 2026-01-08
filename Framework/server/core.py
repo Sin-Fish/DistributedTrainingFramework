@@ -4,6 +4,8 @@ import json
 import hashlib
 import time
 import pickle
+import subprocess
+import sys
 from datetime import datetime
 from typing import Dict, List, Optional, Any
 from collections import defaultdict, deque
@@ -40,7 +42,7 @@ class DistributedServerCore:
         # 状态管理
         self.client_registry: Dict[str, Dict] = {}  # 客户端注册表
         self.training_queue: deque = deque()  # 训练队列
-        self.status_check_interval = 60  # 状态检查间隔(秒)
+        self.status_check_interval = 30  # 状态检查间隔(秒)
         
         # 分布式训练状态
         self.global_model = None  # 全局模型（分布式训练中通常只有一个模型）
@@ -64,6 +66,13 @@ class DistributedServerCore:
         # 跟踪客户端超时次数，多次超时后移除客户端
         self.client_timeout_counts: Dict[str, int] = {}
         
+        # 备用客户端池管理
+        self.backup_client_pool: List[str] = []  # 备用客户端ID列表
+        self.backup_client_registry: Dict[str, Dict] = {}  # 备用客户端注册信息
+        self.client_backup_mapping: Dict[str, str] = {}  # 原客户端 -> 备用客户端映射
+        self.backup_client_mapping: Dict[str, str] = {}  # 备用客户端 -> 原客户端映射
+        self.backup_training_states: Dict[str, Dict] = {}  # 备用客户端的训练状态（用于复活时恢复）
+        
         # 状态监控任务 - 将在 start() 中启动
         self.monitor_task: Optional[asyncio.Task] = None
 
@@ -83,22 +92,57 @@ class DistributedServerCore:
         if config_dict is not None:
             self.config = config_dict
         elif config_path:
-            self.config = ConfigLoader.load_from_file(config_path)
-        else:
-            # 尝试从默认路径加载
-            default_config_path = os.path.join(
-                os.path.dirname(__file__), "..", "..", "config", "config.yaml"
-            )
-            if os.path.exists(default_config_path):
-                self.config = ConfigLoader.load_from_file(default_config_path)
-                print(f"[CORE] 从默认路径加载配置: {default_config_path}")
+            # 检查配置文件是否存在
+            if not os.path.exists(config_path):
+                print(f"[CORE] 警告: 配置文件不存在: {config_path}")
+                # 尝试查找备用路径（容器内路径）
+                alt_paths = [
+                    "/app/Framework/config/config.yaml",  # Docker 容器内路径
+                    os.path.join(os.path.dirname(__file__), "..", "..", "config", "config.yaml"),  # 相对路径
+                    os.path.join(os.path.dirname(__file__), "..", "config", "config.yaml"),  # 备用相对路径
+                ]
+                found = False
+                for alt_path in alt_paths:
+                    abs_alt_path = os.path.abspath(alt_path)
+                    if os.path.exists(abs_alt_path):
+                        print(f"[CORE] 使用备用配置文件路径: {abs_alt_path}")
+                        self.config = ConfigLoader.load_from_file(abs_alt_path)
+                        found = True
+                        break
+                
+                if not found:
+                    print("[CORE] 未找到配置文件，尝试使用环境变量或默认配置")
+                    env_config = ConfigLoader.load_from_env()
+                    if env_config:
+                        self.config = env_config
+                    else:
+                        self.config = self._get_default_config()
+                        print("[CORE] 使用默认配置")
             else:
+                self.config = ConfigLoader.load_from_file(config_path)
+        else:
+            # 尝试从默认路径加载（按优先级）
+            default_config_paths = [
+                "/app/Framework/config/config.yaml",  # Docker 容器内路径（最高优先级）
+                os.path.join(os.path.dirname(__file__), "..", "..", "config", "config.yaml"),  # 相对路径
+                os.path.join(os.path.dirname(__file__), "..", "config", "config.yaml"),  # 备用相对路径
+            ]
+            
+            found = False
+            for default_config_path in default_config_paths:
+                abs_path = os.path.abspath(default_config_path)
+                if os.path.exists(abs_path):
+                    self.config = ConfigLoader.load_from_file(abs_path)
+                    print(f"[CORE] 从默认路径加载配置: {abs_path}")
+                    found = True
+                    break
+            
+            if not found:
                 # 使用环境变量或默认配置
                 env_config = ConfigLoader.load_from_env()
                 if env_config:
                     self.config = env_config
                 else:
-                    # 使用默认配置
                     self.config = self._get_default_config()
                     print("[CORE] 使用默认配置")
         
@@ -170,7 +214,22 @@ class DistributedServerCore:
         if req.dataset_type:
             print(f"[SERVER] 客户端 {client_id} 使用插件数据集: {req.dataset_type} (数据由服务器统一分发)")
         
-        # 自动加入训练队列（根据你的策略可调整）
+        # 检查是否是备用客户端注册
+        is_backup = client_id.startswith("backup_") or "backup" in client_id.lower()
+        if is_backup:
+            # 备用客户端不自动加入训练队列，只加入备用池
+            self.backup_client_pool.append(client_id)
+            self.backup_client_registry[client_id] = client_info
+            client_info["is_backup"] = True
+            print(f"[SERVER] 备用客户端 {client_id} 注册成功，已加入备用池（当前备用池大小: {len(self.backup_client_pool)}）")
+            return {
+                "status": "registered", 
+                "client_id": client_id,
+                "is_backup": True,
+                "backup_pool_size": len(self.backup_client_pool)
+            }
+        
+        # 普通客户端自动加入训练队列
         if not client_info["in_queue"]:
             self.training_queue.append(client_id)
             client_info["in_queue"] = True
@@ -249,6 +308,9 @@ class DistributedServerCore:
     async def initiate_training(self):
         """启动分布式训练"""
         try:
+            # 在开始训练前，自动创建备用客户端
+            await self.ensure_backup_clients()
+            
             registered_clients = list(self.client_registry.keys())
             queue_clients = list(self.training_queue)
             
@@ -484,12 +546,18 @@ class DistributedServerCore:
         """处理模型更新"""
         client_id = update.client_id
         
+        # 检查是否是备用客户端（可能不在主注册表中）
         if client_id not in self.client_registry:
-            raise HTTPException(status_code=404, detail="客户端未注册")
+            # 检查是否是备用客户端
+            if client_id in self.backup_client_registry:
+                client_info = self.backup_client_registry[client_id]
+            else:
+                raise HTTPException(status_code=404, detail="客户端未注册")
+        else:
+            client_info = self.client_registry[client_id]
         
         # 从metadata中提取训练指标并更新到客户端注册信息
         metadata = update.metadata or {}
-        client_info = self.client_registry[client_id]
         
         # 更新客户端的训练指标
         if "round" in metadata:
@@ -501,9 +569,22 @@ class DistributedServerCore:
         if "accuracy" in metadata:
             client_info["accuracy"] = metadata["accuracy"]
         
+        # 如果是备用客户端正在训练，保存训练状态用于复活
+        if client_id in self.backup_client_mapping:
+            original_client_id = self.backup_client_mapping[client_id]
+            self.backup_training_states[client_id] = {
+                "model_state_dict": update.model_state_dict,
+                "metadata": metadata,
+                "data_size": update.data_size,
+                "timestamp": time.time()
+            }
+            print(f"[SERVER] 已保存备用客户端 {client_id} 的训练状态（用于原客户端 {original_client_id} 复活）")
+        
         # 保存模型更新（分布式训练中不再区分原型，只有一个模型）
+        # 使用原客户端ID（如果是备用客户端）
+        actual_client_id = self.backup_client_mapping.get(client_id, client_id)
         self.model_updates.append({
-            "client_id": client_id,
+            "client_id": actual_client_id,
             "model_state_dict": update.model_state_dict,
             "data_size": update.data_size,
             "metadata": update.metadata
@@ -811,53 +892,49 @@ class DistributedServerCore:
                 for client_id, client_info in clients_copy.items():
                     last_seen = client_info.get("last_heartbeat", 0)
                     
-                    # 如果客户端超过3个心跳间隔没有响应，则标记为离线
-                    if current_time - last_seen > self.status_check_interval * 3:
+                    # 如果客户端超过1个检查间隔没有响应，则标记为离线（第一次心跳没回就标记）
+                    if current_time - last_seen > self.status_check_interval * 1:
                         # 检查是否已经记录过此客户端的超时
                         if client_id not in self.offline_clients:
-                            # 增加超时计数
-                            self.client_timeout_counts[client_id] = self.client_timeout_counts.get(client_id, 0) + 1
+                            # 第一次超时就标记为离线并触发故障转移
+                            print(f"[SERVER] 客户端 {client_id} 第一次心跳超时，标记为离线并触发故障转移")
                             
-                            # 如果超时次数超过3次，则从注册表和队列中移除客户端
-                            if self.client_timeout_counts[client_id] >= 3:
-                                print(f"[SERVER] 客户端 {client_id} 连续超时，取消注册并从队列中移除")
+                            # 标记为离线
+                            original_info = self.client_registry.get(client_id)
+                            if original_info:
+                                # 检查客户端是否正在训练
+                                is_training = original_info.get("status") == "training" or original_info.get("training_info")
+                                
+                                original_info["status"] = "offline"
                                 
                                 # 从训练队列中移除
                                 if client_id in self.training_queue:
                                     try:
                                         self.training_queue.remove(client_id)
                                     except ValueError:
-                                        pass  # 已经被移除
+                                        pass
                                 
-                                # 从注册表中移除
-                                if client_id in self.client_registry:
-                                    del self.client_registry[client_id]
+                                # 标记为不在队列中
+                                original_info["in_queue"] = False
                                 
-                                # 从其他跟踪集合中移除（已删除原型相关集合）
+                                # 如果客户端正在训练，触发故障转移
+                                if is_training:
+                                    await self.handle_client_failure(client_id)
+                            
+                            # 添加到已处理的离线客户端集合
+                            self.offline_clients.add(client_id)
+                            
+                            # 增加超时计数
+                            self.client_timeout_counts[client_id] = self.client_timeout_counts.get(client_id, 0) + 1
+                            
+                            # 如果超时次数超过1次，则从注册表中移除客户端（但保留映射关系用于复活）
+                            if self.client_timeout_counts.get(client_id, 0) >= 1:
+                                print(f"[SERVER] 客户端 {client_id} 长时间超时，从注册表中移除（保留映射关系用于复活）")
                                 
-                                # 重置超时计数
+                                # 不删除注册表，保留映射关系用于复活
+                                # 只重置超时计数
                                 if client_id in self.client_timeout_counts:
-                                    del self.client_timeout_counts[client_id]
-                                
-                                # 添加到已处理的离线客户端集合
-                                self.offline_clients.add(client_id)
-                            else:
-                                print(f"[SERVER] 客户端 {client_id} 超时，标记为离线 ({self.client_timeout_counts[client_id]}/3)")
-                                
-                                # 更新原始记录
-                                original_info = self.client_registry.get(client_id)
-                                if original_info:
-                                    original_info["status"] = "offline"
-                                    
-                                    # 从训练队列中移除
-                                    if client_id in self.training_queue:
-                                        try:
-                                            self.training_queue.remove(client_id)
-                                        except ValueError:
-                                            pass  # 已经被移除
-                                    
-                                    # 标记为不在队列中
-                                    original_info["in_queue"] = False
+                                    self.client_timeout_counts[client_id] = 0
                     else:
                         # 如果客户端响应了，重置超时计数
                         if client_id in self.client_timeout_counts:
@@ -873,3 +950,127 @@ class DistributedServerCore:
             except Exception as e:
                 print(f"[SERVER] 状态监控出错: {e}")
                 await asyncio.sleep(self.status_check_interval)
+    
+    async def ensure_backup_clients(self):
+        """确保有足够的备用客户端（在开始训练前调用）"""
+        # 计算需要的备用客户端数量：队列客户端数量的20%，最少1个
+        queue_size = len(self.training_queue)
+        required_backup_count = max(1, int(queue_size * 0.2))
+        
+        # 计算当前可用的备用客户端数量
+        available_backup_count = len([bid for bid in self.backup_client_pool 
+                                      if self.backup_client_registry.get(bid, {}).get("status") == "idle"])
+        
+        # 需要创建的备用客户端数量
+        need_create = required_backup_count - available_backup_count
+        
+        if need_create <= 0:
+            print(f"[SERVER] 备用客户端充足: 需要 {required_backup_count} 个，已有 {available_backup_count} 个")
+            return
+        
+        print(f"[SERVER] 开始创建备用客户端: 需要 {required_backup_count} 个，已有 {available_backup_count} 个，将创建 {need_create} 个")
+        
+        # 获取服务器URL（用于备用客户端连接）
+        server_url = os.getenv("SERVER_URL", "http://localhost:8000")
+        
+        # 获取配置文件路径
+        config_path = None
+        if hasattr(self, '_config_path'):
+            config_path = self._config_path
+        if not config_path:
+            # 尝试默认路径
+            default_paths = [
+                os.path.join(os.path.dirname(__file__), "..", "config", "config.yaml"),
+                "/app/Framework/config/config.yaml",
+            ]
+            for path in default_paths:
+                abs_path = os.path.abspath(path)
+                if os.path.exists(abs_path):
+                    config_path = abs_path
+                    break
+        
+        # 创建备用客户端进程
+        created_count = 0
+        for i in range(need_create):
+            backup_client_id = f"backup_client_{int(time.time())}_{i}"
+            
+            try:
+                # 使用 subprocess 启动备用客户端
+                result = await self._start_backup_client_process(
+                    backup_client_id=backup_client_id,
+                    server_url=server_url,
+                    config_path=config_path
+                )
+                
+                if result.get("status") == "started":
+                    created_count += 1
+                    print(f"[SERVER] ✓ 备用客户端 {backup_client_id} 创建成功 (PID: {result.get('pid')})")
+                else:
+                    print(f"[SERVER] ✗ 备用客户端 {backup_client_id} 创建失败: {result.get('message')}")
+                    
+            except Exception as e:
+                print(f"[SERVER] ✗ 创建备用客户端 {backup_client_id} 时出错: {e}")
+        
+        print(f"[SERVER] 备用客户端创建完成: 成功创建 {created_count}/{need_create} 个")
+        
+        # 等待备用客户端注册（最多等待30秒）
+        print(f"[SERVER] 等待备用客户端注册...")
+        max_wait_time = 30
+        wait_interval = 2
+        waited_time = 0
+        
+        while waited_time < max_wait_time:
+            current_backup_count = len([bid for bid in self.backup_client_pool 
+                                       if self.backup_client_registry.get(bid, {}).get("status") == "idle"])
+            if current_backup_count >= required_backup_count:
+                print(f"[SERVER] ✓ 备用客户端注册完成: {current_backup_count} 个已就绪")
+                break
+            await asyncio.sleep(wait_interval)
+            waited_time += wait_interval
+            print(f"[SERVER] 等待中... ({waited_time}/{max_wait_time}秒) 当前备用客户端: {current_backup_count}")
+        
+        if waited_time >= max_wait_time:
+            print(f"[SERVER] ⚠ 警告: 备用客户端注册超时，当前备用客户端数量: {len(self.backup_client_pool)}")
+    
+    async def _start_backup_client_process(self, backup_client_id: str, server_url: str, 
+                                           config_path: Optional[str] = None) -> Dict:
+        """启动备用客户端进程"""
+        try:
+            # 计算项目路径
+            current_file = Path(__file__).resolve()
+            framework_dir = current_file.parent.parent
+            project_root = framework_dir.parent
+            
+            # 构建启动命令
+            python_exe = sys.executable
+            client_script = str(framework_dir / "run_client.py")
+            
+            cmd = [python_exe, client_script, "--server-url", server_url, "--client-id", backup_client_id]
+            if config_path:
+                cmd.extend(["--config", config_path])
+            
+            # 设置环境变量
+            env = os.environ.copy()
+            env["PYTHONPATH"] = str(framework_dir) + os.pathsep + str(project_root)
+            env["SERVER_URL"] = server_url
+            
+            # 启动进程（在后台运行，不阻塞）
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(project_root),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+            )
+            
+            return {
+                "status": "started",
+                "pid": proc.pid,
+                "message": f"备用客户端 {backup_client_id} 启动成功"
+            }
+        except Exception as e:
+            return {
+                "status": "error",
+                "message": f"启动备用客户端失败: {str(e)}"
+            }

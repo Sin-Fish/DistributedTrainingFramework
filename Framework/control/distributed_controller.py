@@ -116,20 +116,33 @@ class DistributedTrainingController:
         # 获取配置
         port = input("请输入服务器端口 (默认 8000): ").strip() or "8000"
         host = input("请输入监听地址 (默认 0.0.0.0): ").strip() or "0.0.0.0"
-        config_path = input(f"请输入配置文件路径 (默认 {self.config_dir}/config.yaml): ").strip()
-        if not config_path:
-            config_path = str(self.config_dir / "config.yaml")
+        config_path_input = input(f"请输入配置文件路径 (默认使用容器内路径 /app/Framework/config/config.yaml): ").strip()
+        
+        # 容器内的配置文件路径（使用容器内路径，而不是主机路径）
+        if config_path_input:
+            # 如果用户输入了路径，检查是否是相对路径
+            if os.path.isabs(config_path_input):
+                # 如果是绝对路径，可能是主机路径，需要转换为容器内路径
+                # 假设配置文件在 Framework/config/ 目录下
+                config_name = os.path.basename(config_path_input)
+                container_config_path = f"/app/Framework/config/{config_name}"
+            else:
+                # 相对路径，相对于容器内的 /app/Framework/config/
+                container_config_path = f"/app/Framework/config/{config_path_input}"
+        else:
+            # 使用默认容器内路径
+            container_config_path = "/app/Framework/config/config.yaml"
         
         print(f"\n正在启动服务器...")
         print(f"  端口: {port}")
         print(f"  地址: {host}")
-        print(f"  配置: {config_path}")
+        print(f"  配置（容器内路径）: {container_config_path}")
         
-        # 设置环境变量
+        # 设置环境变量（使用容器内路径）
         env = os.environ.copy()
         env["SERVER_PORT"] = port
         env["SERVER_HOST"] = host
-        env["CONFIG_PATH"] = config_path
+        env["CONFIG_PATH"] = container_config_path
         
         # 检查容器是否存在但已停止
         result = subprocess.run(
@@ -195,27 +208,23 @@ class DistributedTrainingController:
         if not server_url:
             server_url = f"http://{self.server_container_name}:8000"
         
-        # 数据路径选择
-        print(f"\n可用数据文件 (从 {self.data_dir}):")
-        data_files = list(self.data_dir.glob("*"))
-        if data_files:
-            for i, f in enumerate(data_files, 1):
-                print(f"  {i}. {f.name}")
-            print(f"  {len(data_files) + 1}. 手动输入路径")
-            choice = input("请选择数据文件 (留空跳过): ").strip()
-            if choice and choice.isdigit():
-                idx = int(choice) - 1
-                if 0 <= idx < len(data_files):
-                    data_path = str(data_files[idx])
-                else:
-                    data_path = input("请输入数据文件路径: ").strip()
+        # 配置文件（容器内路径）
+        config_path_input = input(f"配置文件路径 (留空使用默认 /app/Framework/config/config.yaml): ").strip()
+        if config_path_input:
+            # 如果用户输入了路径，转换为容器内路径
+            if os.path.isabs(config_path_input):
+                config_name = os.path.basename(config_path_input)
+                container_config_path = f"/app/Framework/config/{config_name}"
             else:
-                data_path = input("请输入数据文件路径 (留空跳过): ").strip()
+                container_config_path = f"/app/Framework/config/{config_path_input}"
         else:
-            data_path = input(f"请输入数据文件路径 (相对于 {self.data_dir}): ").strip()
+            container_config_path = "/app/Framework/config/config.yaml"
         
-        # 配置文件
-        config_path = input(f"配置文件路径 (留空使用默认): ").strip()
+        # 数据路径（可选，仅在使用用户行为数据时需要）
+        # 注意：如果使用插件数据集（如MNIST），数据由服务器分配，不需要客户端提供数据路径
+        print(f"\n注意: 如果使用插件数据集（如MNIST、CIFAR10），数据由服务器分配，无需提供数据路径")
+        print(f"      仅在使用用户行为数据时才需要提供数据路径")
+        data_path = input(f"数据文件路径 (留空跳过，使用插件数据集): ").strip()
         
         container_name = f"distributed-client-{client_id}"
         
@@ -237,8 +246,30 @@ class DistributedTrainingController:
         print(f"  容器名: {container_name}")
         print(f"  客户端ID: {client_id}")
         print(f"  服务器: {server_url}")
+        print(f"  配置: {container_config_path}")
         if data_path:
-            print(f"  数据: {data_path}")
+            print(f"  数据: {data_path} (仅用于用户行为数据)")
+        else:
+            print(f"  数据: 由服务器分配 (使用插件数据集)")
+        
+        # 检查镜像是否存在，如果不存在则构建
+        result = subprocess.run(
+            ["docker", "images", "-q", self.client_image_name],
+            capture_output=True,
+            text=True
+        )
+        if not result.stdout.strip():
+            print(f"⚠ 客户端镜像不存在，正在构建...")
+            print(f"执行命令: docker build -f Dockerfile.client -t {self.client_image_name} .")
+            # 不使用 capture_output，让输出实时显示
+            build_result = subprocess.run(
+                ["docker", "build", "-f", "Dockerfile.client", "-t", self.client_image_name, "."],
+                cwd=self.project_root
+            )
+            if build_result.returncode != 0:
+                print(f"❌ 镜像构建失败，退出代码: {build_result.returncode}")
+                return
+            print("✓ 镜像构建完成")
         
         # 构建 docker run 命令
         cmd = [
@@ -247,12 +278,18 @@ class DistributedTrainingController:
             "--network", self.network_name,
         ]
         
+        # 挂载必要的目录（从 docker-compose.yml 参考）
+        cmd.extend(["-v", f"{self.project_root}/Framework:/app/Framework"])
+        cmd.extend(["-v", f"{self.project_root}/local_data_shards:/app/local_data_shards"])
+        
         # 环境变量
         env_vars = [
             ("SERVER_URL", server_url),
             ("CLIENT_ID", client_id),
+            ("CONFIG_PATH", container_config_path),
         ]
         
+        # 只有在提供数据路径时才添加（用于用户行为数据）
         if data_path:
             # 挂载数据目录
             host_data_dir = Path(data_path).parent if Path(data_path).is_absolute() else self.data_dir / Path(data_path).parent
@@ -260,9 +297,6 @@ class DistributedTrainingController:
             container_data_path = f"/app/data/{Path(data_path).name}"
             cmd.extend(["-v", f"{host_data_dir}:/app/data"])
             env_vars.append(("DATA_PATH", container_data_path))
-        
-        if config_path:
-            env_vars.append(("CONFIG_PATH", config_path))
         
         # 添加环境变量
         for key, value in env_vars:
@@ -300,7 +334,7 @@ class DistributedTrainingController:
         print("正在启动训练...")
         
         try:
-            response = requests.post(
+            response = requests.get(
                 f"{self.server_url}/api/training/start",
                 timeout=120
             )
@@ -325,15 +359,32 @@ class DistributedTrainingController:
             response = requests.get(f"{self.server_url}/api/system/clients", timeout=5)
             if response.status_code == 200:
                 clients = response.json()
-                if isinstance(clients, dict) and "clients" in clients:
-                    clients = clients["clients"]
                 
-                if clients:
+                # 支持两种返回格式：数组或对象
+                if isinstance(clients, dict):
+                    # 如果是对象，尝试提取客户端列表
+                    if "clients" in clients:
+                        clients = clients["clients"]
+                    else:
+                        # 如果是对象字典（旧格式），转换为列表
+                        clients = [{"id": k, **v} for k, v in clients.items()]
+                
+                if isinstance(clients, list) and clients:
                     print(f"已连接客户端数量: {len(clients)}")
                     for client in clients:
-                        print(f"  - {client}")
-                else:
+                        # 支持对象和字符串两种格式
+                        if isinstance(client, dict):
+                            client_id = client.get("id", client.get("client_id", "未知"))
+                            status = client.get("status", client.get("display_status", "未知"))
+                            in_queue = client.get("in_queue", False)
+                            queue_status = "（已入列）" if in_queue else "（未入列）"
+                            print(f"  - {client_id}: {status}{queue_status}")
+                        else:
+                            print(f"  - {client}")
+                elif isinstance(clients, list):
                     print("暂无已连接的客户端")
+                else:
+                    print(f"⚠ 客户端数据格式异常: {type(clients)}")
             else:
                 print(f"❌ 获取客户端列表失败: {response.status_code}")
         except requests.RequestException as e:
