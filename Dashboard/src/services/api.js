@@ -74,43 +74,95 @@ export default {
   // 获取服务器状态（训练服务器）
   async getServerStatus() {
     try {
+      // 先尝试健康检查
+      try {
+        await trainingApi.get('/health')
+      } catch (e) {
+        console.warn('健康检查失败，服务器可能未运行:', e.message)
+      }
+      
       // 先尝试获取详细状态
       let data
       try {
         data = await trainingApi.get('/api/system/status')
       } catch (e) {
+        console.warn('详细状态接口失败，尝试基础接口:', e.message)
         // 如果详细状态接口不存在，使用基础接口
-        data = await trainingApi.get('/')
+        try {
+          data = await trainingApi.get('/')
+        } catch (e2) {
+          console.error('基础接口也失败，服务器可能未运行:', e2.message)
+          // 返回默认状态，表示服务器未连接
+          return {
+            id: 'server',
+            name: '服务器',
+            status: 'offline',
+            loss: 0,
+            accuracy: 0,
+            epoch: 0,
+            trainingRound: 0,
+            clients: 0,
+            trainingQueueSize: 0,
+            error: '无法连接到服务器，请检查服务器是否运行'
+          }
+        }
       }
       
       return {
         id: 'server',
         name: '服务器',
-        status: data.status === '运行中' || data.status === 'running' ? 'running' : 'idle',
+        status: data.status === '运行中' || data.status === 'running' ? 'running' : (data.status === 'error' ? 'error' : 'idle'),
         loss: data.aggregated_loss || 0,
         accuracy: data.aggregated_accuracy || 0,
         epoch: 0, // 服务器不跟踪epoch
         trainingRound: data.current_round || 0,
         clients: data.client_count || 0,
-        trainingQueueSize: data.training_queue_size || 0
+        trainingQueueSize: data.training_queue_size || 0,
+        error: data.error || null
       }
     } catch (error) {
       console.error('获取服务器状态失败:', error)
-      throw error
+      // 返回离线状态而不是抛出错误
+      return {
+        id: 'server',
+        name: '服务器',
+        status: 'offline',
+        loss: 0,
+        accuracy: 0,
+        epoch: 0,
+        trainingRound: 0,
+        clients: 0,
+        trainingQueueSize: 0,
+        error: error.message || '无法连接到服务器'
+      }
     }
   },
 
   // 获取所有客户端
   async getClients() {
     try {
-      const data = await api.get('/api/system/clients')
-      // 将对象转换为数组
-      const clients = Object.keys(data).map(clientId => {
-        const clientInfo = data[clientId]
+      const data = await trainingApi.get('/api/system/clients')
+      // 如果返回的是数组，直接使用；如果是对象，转换为数组
+      let clientsArray = []
+      if (Array.isArray(data)) {
+        clientsArray = data
+      } else {
+        clientsArray = Object.keys(data).map(clientId => {
+          const clientInfo = data[clientId]
+          return {
+            id: clientId,
+            ...clientInfo
+          }
+        })
+      }
+      
+      // 格式化客户端数据
+      const clients = clientsArray.map(clientInfo => {
         return {
-          id: clientId,
-          name: `客户端 ${clientId.split('_').pop() || clientId}`,
+          id: clientInfo.id || clientInfo.client_id,
+          name: `客户端 ${(clientInfo.id || clientInfo.client_id).split('_').pop() || clientInfo.id || clientInfo.client_id}`,
           status: clientInfo.status || 'idle',
+          display_status: clientInfo.display_status || clientInfo.status || 'idle', // 使用显示状态
           loss: clientInfo.loss || 0,
           accuracy: clientInfo.accuracy || 0,
           epoch: clientInfo.epoch || 0,
@@ -118,7 +170,9 @@ export default {
           dataAmount: clientInfo.sample_count || 0,
           lastSeen: clientInfo.last_seen || '',
           progress: clientInfo.progress || 0,
-          registeredAt: clientInfo.registered_at || ''
+          registeredAt: clientInfo.registered_at || '',
+          in_queue: clientInfo.in_queue || false,
+          dataset_type: clientInfo.dataset_type || ''
         }
       })
       return clients

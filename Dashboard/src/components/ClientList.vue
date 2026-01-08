@@ -61,10 +61,10 @@
           <div class="client-header">
             <span class="client-name">{{ client.name }}</span>
             <el-tag 
-              :type="getStatusType(client.status)" 
+              :type="getStatusType(client.display_status || client.status)" 
               size="small"
               effect="plain">
-              {{ getStatusText(client.status) }}
+              {{ getStatusText(client.display_status || client.status) }}
             </el-tag>
           </div>
           <div class="client-metrics">
@@ -116,32 +116,61 @@ export default {
     getStatusType(status) {
       switch(status) {
         case 'running':
-        case 'training':
+        case '训练中':
           return 'success'
-        case 'idle':
+        case '等待调度':
+        case 'ready':
+          return 'warning'
+        case '注册中':
           return 'info'
+        case '未入列':
+        case 'idle':
+          return ''
+        case '已完成':
+        case 'finished':
+          return 'success'
+        case '离线':
+        case 'offline':
+        case 'unresponsive':
+          return 'danger'
         case 'paused':
           return 'warning'
-        case 'offline':
-          return 'danger'
         default:
           return 'info'
       }
     },
     getStatusText(status) {
+      // 如果已经是中文状态，直接返回
+      if (typeof status === 'string' && /[\u4e00-\u9fa5]/.test(status)) {
+        return status
+      }
+      
       switch(status) {
         case 'running':
           return '运行中'
         case 'training':
+        case '训练中':
           return '训练中'
+        case 'ready':
+        case '等待调度':
+          return '等待调度'
+        case '注册中':
+          return '注册中'
         case 'idle':
-          return '空闲'
+        case '未入列':
+          return '未入列'
+        case 'finished':
+        case '已完成':
+          return '已完成'
+        case 'offline':
+        case '离线':
+          return '离线'
+        case 'unresponsive':
+          return '未响应'
         case 'paused':
           return '暂停'
-        case 'offline':
-          return '离线'
         default:
-          return status
+          return status || '未知'
       }
     },
     selectClient(clientId) {

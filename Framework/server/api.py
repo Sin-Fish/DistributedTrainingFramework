@@ -43,51 +43,184 @@ class DistributedServerAPI:
         
         @self.app.get("/")
         async def root():
+            """服务器健康检查端点"""
             return {
                 "service": "分布式训练服务器",
                 "status": "运行中",
                 "client_count": len(self.core.client_registry),
                 "training_queue_size": len(self.core.training_queue),
-                "model_updates_count": len(self.core.model_updates)
+                "model_updates_count": len(self.core.model_updates),
+                "registered_clients": list(self.core.client_registry.keys()),
+                "training_queue": list(self.core.training_queue)
+            }
+        
+        @self.app.get("/health")
+        async def health_check():
+            """健康检查端点"""
+            return {
+                "status": "healthy",
+                "service": "分布式训练服务器",
+                "timestamp": datetime.now().isoformat()
             }
         
         @self.app.get("/api/system/status")
         async def get_system_status():
             """获取系统详细状态"""
-            # 计算聚合后的指标（如果有模型更新）
-            aggregated_loss = 0.0
-            aggregated_accuracy = 0.0
-            current_round = 0
-            
-            if self.core.model_updates:
-                # 从最新的模型更新中获取指标
-                total_loss = 0.0
-                total_accuracy = 0.0
-                total_weight = 0
-                for update in self.core.model_updates:
-                    metadata = update.get("metadata", {})
-                    loss = metadata.get("loss", 0)
-                    accuracy = metadata.get("accuracy", 0)
-                    data_size = update.get("data_size", 0)
-                    if data_size > 0:
-                        total_loss += loss * data_size
-                        total_accuracy += accuracy * data_size
-                        total_weight += data_size
-                        current_round = max(current_round, metadata.get("round", 0))
+            try:
+                # 基本验证：确保 core 对象存在
+                if not hasattr(self, 'core') or self.core is None:
+                    return {
+                        "status": "error",
+                        "error": "服务器核心对象未初始化",
+                        "client_count": 0,
+                        "training_queue_size": 0,
+                        "training_queue": [],
+                        "registered_clients": [],
+                        "clients_info": [],
+                        "model_updates_count": 0,
+                        "aggregated_loss": 0.0,
+                        "aggregated_accuracy": 0.0,
+                        "current_round": 0
+                    }
                 
-                if total_weight > 0:
-                    aggregated_loss = total_loss / total_weight
-                    aggregated_accuracy = total_accuracy / total_weight
-            
-            return {
-                "status": "running",
-                "client_count": len(self.core.client_registry),
-                "training_queue_size": len(self.core.training_queue),
-                "model_updates_count": len(self.core.model_updates),
-                "aggregated_loss": aggregated_loss,
-                "aggregated_accuracy": aggregated_accuracy,
-                "current_round": current_round
-            }
+                # 计算聚合后的指标（如果有模型更新）
+                aggregated_loss = 0.0
+                aggregated_accuracy = 0.0
+                current_round = 0
+                
+                # 获取客户端状态信息
+                clients_info = []
+                try:
+                    for client_id, client_info in self.core.client_registry.items():
+                        # 只提取可序列化的字段，避免访问 training_info 等可能包含不可序列化对象的字段
+                        status = client_info.get("status", "unknown")
+                        in_queue = client_info.get("in_queue", False)
+                        registered_at = client_info.get("registered_at")
+                        last_seen = client_info.get("last_seen")
+                        
+                        # 根据状态和队列信息确定显示状态
+                        # 状态优先级：训练中 > 等待调度 > 注册中 > 未入列 > 其他
+                        display_status = status
+                        if status == "training":
+                            display_status = "训练中"
+                        elif status == "ready" or (status == "idle" and in_queue):
+                            display_status = "等待调度"
+                        elif status == "idle" and not in_queue:
+                            # 检查是否刚注册（注册时间在最近1分钟内）
+                            display_status = "未入列"  # 默认状态
+                            if registered_at:
+                                try:
+                                    # 简化时间解析：只提取日期和时间部分，忽略时区
+                                    reg_str = registered_at.split('+')[0].split('.')[0].split('T')
+                                    if len(reg_str) == 2:
+                                        date_part, time_part = reg_str
+                                        reg_time = datetime.strptime(f"{date_part} {time_part}", "%Y-%m-%d %H:%M:%S")
+                                        now = datetime.now()
+                                        time_diff = (now - reg_time).total_seconds()
+                                        if 0 <= time_diff < 60:  # 1分钟内且不是未来时间
+                                            display_status = "注册中"
+                                except Exception:
+                                    # 如果时间解析失败，使用默认状态（未入列）
+                                    pass
+                        elif status == "finished":
+                            display_status = "已完成"
+                        elif status == "offline" or status == "unresponsive":
+                            display_status = "离线"
+                        else:
+                            display_status = status
+                        
+                        client_data = {
+                            "id": client_id,
+                            "status": status,
+                            "display_status": display_status,  # 用于前端显示的状态
+                            "in_queue": in_queue,
+                            "dataset_type": client_info.get("dataset_type"),
+                            "sample_count": client_info.get("sample_count", 0),
+                            "registered_at": registered_at,
+                            "last_seen": last_seen,
+                            "training_round": client_info.get("training_round", 0),
+                            "progress": client_info.get("progress", 0.0),
+                            "loss": client_info.get("loss"),
+                            "accuracy": client_info.get("accuracy"),
+                            "epoch": client_info.get("epoch", 0)
+                        }
+                        clients_info.append(client_data)
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    print(f"[SERVER] 警告: 构建客户端信息时出错: {e}")
+                    clients_info = []
+                
+                # 计算聚合指标
+                try:
+                    if self.core.model_updates:
+                        total_loss = 0.0
+                        total_accuracy = 0.0
+                        total_weight = 0
+                        for update in self.core.model_updates:
+                            metadata = update.get("metadata", {})
+                            if isinstance(metadata, dict):
+                                loss = metadata.get("loss", 0)
+                                accuracy = metadata.get("accuracy", 0)
+                                data_size = update.get("data_size", 0)
+                                if data_size > 0:
+                                    total_loss += loss * data_size
+                                    total_accuracy += accuracy * data_size
+                                    total_weight += data_size
+                                    current_round = max(current_round, metadata.get("round", 0))
+                        
+                        if total_weight > 0:
+                            aggregated_loss = total_loss / total_weight
+                            aggregated_accuracy = total_accuracy / total_weight
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    print(f"[SERVER] 警告: 计算聚合指标时出错: {e}")
+                
+                # 安全地获取训练队列列表
+                try:
+                    training_queue_list = list(self.core.training_queue)
+                except Exception as e:
+                    print(f"[SERVER] 警告: 获取训练队列时出错: {e}")
+                    training_queue_list = []
+                
+                # 安全地获取注册客户端列表
+                try:
+                    registered_clients_list = [c["id"] for c in clients_info] if clients_info else []
+                except Exception as e:
+                    print(f"[SERVER] 警告: 获取注册客户端列表时出错: {e}")
+                    registered_clients_list = []
+                
+                return {
+                    "status": "running",
+                    "client_count": len(self.core.client_registry),
+                    "training_queue_size": len(self.core.training_queue),
+                    "training_queue": training_queue_list,
+                    "registered_clients": registered_clients_list,
+                    "clients_info": clients_info,
+                    "model_updates_count": len(self.core.model_updates),
+                    "aggregated_loss": aggregated_loss,
+                    "aggregated_accuracy": aggregated_accuracy,
+                    "current_round": current_round
+                }
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                print(f"[SERVER] 错误: 获取系统状态时发生异常: {e}")
+                # 即使出错也返回基本状态信息
+                return {
+                    "status": "error",
+                    "error": str(e),
+                    "client_count": len(self.core.client_registry) if hasattr(self.core, 'client_registry') else 0,
+                    "training_queue_size": len(self.core.training_queue) if hasattr(self.core, 'training_queue') else 0,
+                    "training_queue": [],
+                    "registered_clients": [],
+                    "clients_info": [],
+                    "model_updates_count": 0,
+                    "aggregated_loss": 0.0,
+                    "aggregated_accuracy": 0.0,
+                    "current_round": 0
+                }
         
         @self.app.post("/api/client/register")
         async def client_register(req: ClientRegister):
@@ -107,7 +240,14 @@ class DistributedServerAPI:
         @self.app.get("/api/training/start")
         async def start_training():
             """启动训练（管理员接口）"""
-            return await self.core.initiate_training()
+            try:
+                return await self.core.initiate_training()
+            except HTTPException:
+                raise
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                raise HTTPException(status_code=500, detail=f"启动训练失败: {str(e)}")
         
         @self.app.get("/api/training/wait")
         async def wait_for_training_start(client_id: str = Query(..., description="客户端ID")):
@@ -234,7 +374,48 @@ class DistributedServerAPI:
         @self.app.get("/api/system/clients")
         async def get_clients():
             """获取所有客户端状态"""
-            return self.core.client_registry
+            clients_list = []
+            try:
+                for client_id, client_info in self.core.client_registry.items():
+                    # 只返回可序列化的字段，排除 asyncio.Event 等不可序列化的对象
+                    status = client_info.get("status", "unknown")
+                    in_queue = client_info.get("in_queue", False)
+                    
+                    # 根据状态和队列信息确定显示状态
+                    display_status = status
+                    if status == "idle" and not in_queue:
+                        display_status = "未入列"
+                    elif status == "idle" and in_queue:
+                        display_status = "等待调度"
+                    elif status == "ready":
+                        display_status = "等待调度"
+                    elif status == "training":
+                        display_status = "训练中"
+                    elif status == "unresponsive":
+                        display_status = "未响应"
+                    
+                    client_data = {
+                        "id": client_id,
+                        "status": status,
+                        "display_status": display_status,  # 用于前端显示的状态
+                        "data_fingerprint": client_info.get("data_fingerprint", ""),
+                        "sample_count": client_info.get("sample_count", 0),
+                        "dataset_type": client_info.get("dataset_type"),
+                        "registered_at": client_info.get("registered_at"),
+                        "last_seen": client_info.get("last_seen"),
+                        "in_queue": in_queue,
+                        "training_round": client_info.get("training_round", 0),
+                        "loss": client_info.get("loss"),
+                        "accuracy": client_info.get("accuracy"),
+                        "epoch": client_info.get("epoch", 0),
+                        "progress": client_info.get("progress", 0.0)
+                    }
+                    clients_list.append(client_data)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                print(f"[SERVER] 错误: 获取客户端列表时发生异常: {e}")
+            return clients_list
         
         @self.app.post("/api/training/aggregate")
         async def aggregate_models():

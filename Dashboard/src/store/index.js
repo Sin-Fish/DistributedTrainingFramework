@@ -79,15 +79,16 @@ export default createStore({
     // 启动训练
     async startTraining({ dispatch }) {
       try {
-        await api.startTraining()
+        const result = await api.startTraining()
         // 训练启动后刷新数据
         setTimeout(() => {
           dispatch('refreshAll')
         }, 1000)
-        return { success: true }
+        return { success: true, data: result }
       } catch (error) {
         console.error('启动训练失败:', error)
-        return { success: false, error: error.message }
+        const errorMessage = error.response?.data?.detail || error.response?.data?.message || error.message
+        return { success: false, error: errorMessage }
       }
     },
 

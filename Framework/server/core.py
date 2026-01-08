@@ -119,10 +119,19 @@ class DistributedServerCore:
                 "last_heartbeat": time.time(),
                 "data_fingerprint": req.data_fingerprint,
                 "status": "idle",
-                "last_seen": datetime.now().isoformat()
+                "last_seen": datetime.now().isoformat(),
+                "dataset_type": getattr(req, 'dataset_type', self.client_registry[client_id].get("dataset_type")),
+                "sample_count": req.sample_count
             })
             
-            return {"status": "updated", "client_id": client_id}
+            # 如果客户端不在训练队列中，重新加入
+            if not self.client_registry[client_id].get("in_queue", False):
+                if client_id not in self.training_queue:
+                    self.training_queue.append(client_id)
+                    self.client_registry[client_id]["in_queue"] = True
+                    print(f"[SERVER] 客户端 {client_id} 重新加入训练队列")
+            
+            return {"status": "updated", "client_id": client_id, "queue_position": len(self.training_queue)}
         
         # 新客户端注册
         client_info = {
@@ -130,12 +139,13 @@ class DistributedServerCore:
             "data_fingerprint": req.data_fingerprint,
             "sample_count": req.sample_count,
             "dataset_type": getattr(req, 'dataset_type', None),  # 数据集类型（如果是插件数据集）
-            "status": "idle",
+            "status": "idle",  # 初始状态为 idle，表示已注册但未入列
             "registered_at": datetime.now().isoformat(),
             "last_heartbeat": time.time(),
             "last_seen": datetime.now().isoformat(),
             "training_round": 0,
-            "in_queue": False
+            "in_queue": False,
+            "progress": 0.0
         }
         
         self.client_registry[client_id] = client_info
@@ -238,94 +248,157 @@ class DistributedServerCore:
     
     async def initiate_training(self):
         """启动分布式训练"""
-        if len(self.training_queue) == 0:
-            raise HTTPException(status_code=400, detail="训练队列为空")
-        
-        print(f"[SERVER] 启动分布式训练，参与客户端: {len(self.training_queue)}")
-        
-        # 检查所有客户端的就位状态
-        ready_clients = await self.check_client_readiness()
-        
-        if len(ready_clients) == 0:
+        try:
+            registered_clients = list(self.client_registry.keys())
+            queue_clients = list(self.training_queue)
+            
+            if len(self.training_queue) == 0:
+                if len(registered_clients) == 0:
+                    raise HTTPException(
+                        status_code=400, 
+                        detail="训练队列为空，且没有已注册的客户端。请先启动客户端并确保客户端已成功注册。"
+                    )
+                else:
+                    # 如果客户端已注册但不在队列中，尝试重新加入队列
+                    print(f"[SERVER] 警告: 训练队列为空，但已有 {len(registered_clients)} 个客户端注册。尝试重新加入队列...")
+                    for client_id in registered_clients:
+                        if client_id not in self.training_queue:
+                            self.training_queue.append(client_id)
+                            if client_id in self.client_registry:
+                                self.client_registry[client_id]["in_queue"] = True
+                    print(f"[SERVER] 已将 {len(self.training_queue)} 个客户端重新加入训练队列")
+                    
+                    # 如果重新加入后队列仍为空，说明有问题
+                    if len(self.training_queue) == 0:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"训练队列为空。已注册的客户端数量: {len(registered_clients)}。客户端ID列表: {registered_clients}。请确保客户端已启动并成功注册到服务器。如果客户端已启动，请检查客户端日志确认注册是否成功。"
+                        )
+            
+            print(f"[SERVER] 启动分布式训练，参与客户端: {len(self.training_queue)}")
+            
+            # 检查所有客户端的就位状态
+            ready_clients = await self.check_client_readiness()
+            
+            if len(ready_clients) == 0:
+                raise HTTPException(
+                    status_code=400, 
+                    detail="没有就位的客户端，无法开始训练。请确保客户端已注册并处于就绪状态。"
+                )
+            
+            # 重置模型更新池
+            self.model_updates.clear()
+            
+            # 准备训练指令（包含模型和训练配置）
+            # 如果服务器有配置，发送配置信息；否则发送模型类型
+            if self.config is None:
+                self.config = self._get_default_config()
+            
+            model_config = ConfigLoader.get_model_config(self.config)
+            training_config = ConfigLoader.get_training_config(self.config)
+            
+            training_info = {
+                "model_type": model_config.get("type", "unet"),
+                "model_config": model_config.get("config", {}),
+                "training_config": training_config.get("config", {}),
+                "clients": ready_clients
+            }
+            
+            # 初始化插件管理器（如果还未初始化）
+            if self.plugin_manager is None:
+                self.plugin_manager = ServerPluginManager(self.config)
+            
+            # 计算数据分片：根据客户端数量均分数据集
+            dataset_config = ConfigLoader.get_dataset_config(self.config)
+            dataset_type = dataset_config.get("type")
+            
+            if not dataset_type:
+                raise HTTPException(
+                    status_code=500,
+                    detail="配置文件中未指定数据集类型。请在配置文件中设置 dataset.type"
+                )
+            
+            # 获取数据集总大小
+            try:
+                dataset_size = self._get_dataset_size(dataset_type, dataset_config.get("config", {}))
+            except Exception as e:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"获取数据集大小失败: {str(e)}"
+                )
+            
+            if dataset_size == 0:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"数据集大小为0，无法分配数据分片"
+                )
+            
+            # 计算每个客户端的数据分片
+            num_clients = len(ready_clients)
+            data_shards = self._calculate_data_shards(dataset_size, num_clients)
+            
+            print(f"[SERVER] 数据集总大小: {dataset_size}, 客户端数量: {num_clients}")
+            for i, (client_id, shard) in enumerate(zip(ready_clients, data_shards)):
+                print(f"[SERVER] 客户端 {client_id}: 数据索引 {shard['start']}-{shard['end']} (共 {shard['size']} 个样本)")
+            
+            # 为每个客户端分配数据分片，并提取实际数据
+            client_data_shards = {}
+            for client_id, shard in zip(ready_clients, data_shards):
+                try:
+                    indices = list(range(shard["start"], shard["end"]))
+                    # 提取实际数据分片（保存到临时文件）
+                    shard_path = await self._extract_data_shard(
+                        dataset_type, 
+                        dataset_config.get("config", {}), 
+                        indices, 
+                        client_id
+                    )
+                    client_data_shards[client_id] = {
+                        "indices": indices,
+                        "size": shard["size"],
+                        "shard_path": shard_path  # 数据分片文件路径
+                    }
+                except Exception as e:
+                    import traceback
+                    traceback.print_exc()
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"为客户端 {client_id} 提取数据分片失败: {str(e)}"
+                    )
+            
+            # 更新训练信息，包含数据分片
+            training_info["data_shards"] = client_data_shards
+            
+            # 更新客户端状态
+            for client_id in ready_clients:
+                if client_id in self.client_registry:
+                    self.client_registry[client_id]["status"] = "training"
+                    self.client_registry[client_id]["progress"] = 0.0
+                    if "training_round" not in self.client_registry[client_id]:
+                        self.client_registry[client_id]["training_round"] = 0
+                    self.client_registry[client_id]["training_round"] += 1
+                    # 存储训练信息（包含数据分片）
+                    self.client_registry[client_id]["training_info"] = training_info
+                    # 存储数据分片信息（向后兼容）
+                    self.client_registry[client_id]["data_shard"] = client_data_shards[client_id]
+            
+            # 主动向所有就位的客户端发送训练开始指令
+            await self.notify_clients_training_start(training_info)
+            
             return {
-                "status": "error",
-                "message": "没有就位的客户端，无法开始训练"
+                "status": "training_started",
+                "client_count": len(ready_clients),
+                "training_info": training_info
             }
-        
-        # 重置模型更新池
-        self.model_updates.clear()
-        
-        # 准备训练指令（包含模型和训练配置）
-        # 如果服务器有配置，发送配置信息；否则发送模型类型
-        if self.config is None:
-            self.config = self._get_default_config()
-        
-        model_config = ConfigLoader.get_model_config(self.config)
-        training_config = ConfigLoader.get_training_config(self.config)
-        
-        training_info = {
-            "model_type": model_config.get("type", "unet"),
-            "model_config": model_config.get("config", {}),
-            "training_config": training_config.get("config", {}),
-            "clients": ready_clients
-        }
-        
-        # 初始化插件管理器（如果还未初始化）
-        if self.plugin_manager is None:
-            self.plugin_manager = ServerPluginManager(self.config)
-        
-        # 计算数据分片：根据客户端数量均分数据集
-        dataset_config = ConfigLoader.get_dataset_config(self.config)
-        dataset_type = dataset_config.get("type")
-        
-        # 获取数据集总大小
-        dataset_size = self._get_dataset_size(dataset_type, dataset_config.get("config", {}))
-        
-        # 计算每个客户端的数据分片
-        num_clients = len(ready_clients)
-        data_shards = self._calculate_data_shards(dataset_size, num_clients)
-        
-        print(f"[SERVER] 数据集总大小: {dataset_size}, 客户端数量: {num_clients}")
-        for i, (client_id, shard) in enumerate(zip(ready_clients, data_shards)):
-            print(f"[SERVER] 客户端 {client_id}: 数据索引 {shard['start']}-{shard['end']} (共 {shard['size']} 个样本)")
-        
-        # 为每个客户端分配数据分片，并提取实际数据
-        client_data_shards = {}
-        for client_id, shard in zip(ready_clients, data_shards):
-            indices = list(range(shard["start"], shard["end"]))
-            # 提取实际数据分片（保存到临时文件）
-            shard_path = await self._extract_data_shard(
-                dataset_type, 
-                dataset_config.get("config", {}), 
-                indices, 
-                client_id
+        except HTTPException:
+            raise
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            raise HTTPException(
+                status_code=500,
+                detail=f"启动训练时发生错误: {str(e)}"
             )
-            client_data_shards[client_id] = {
-                "indices": indices,
-                "size": shard["size"],
-                "shard_path": shard_path  # 数据分片文件路径
-            }
-        
-        # 更新训练信息，包含数据分片
-        training_info["data_shards"] = client_data_shards
-        
-        # 更新客户端状态
-        for client_id in ready_clients:
-            if client_id in self.client_registry:
-                self.client_registry[client_id]["status"] = "training"
-                self.client_registry[client_id]["progress"] = 0.0
-                self.client_registry[client_id]["training_round"] += 1
-                # 存储数据分片信息
-                self.client_registry[client_id]["data_shard"] = client_data_shards[client_id]
-        
-        # 主动向所有就位的客户端发送训练开始指令
-        await self.notify_clients_training_start(training_info)
-        
-        return {
-            "status": "training_started",
-            "client_count": len(ready_clients),
-            "training_info": training_info
-        }
     
     async def check_client_readiness(self) -> List[str]:
         """检查客户端就位状态"""

@@ -13,9 +13,14 @@
     
     <div class="panel-header">
       <h2>系统控制面板</h2>
-      <el-tag :type="serverStatus === 'running' ? 'success' : 'info'">
-        {{ serverStatus === 'running' ? '服务器运行中' : '服务器未运行' }}
-      </el-tag>
+      <div class="status-info">
+        <el-tag :type="serverStatus === 'running' ? 'success' : (serverStatus === 'offline' ? 'danger' : 'warning')">
+          {{ serverStatus === 'running' ? '服务器运行中' : (serverStatus === 'offline' ? '服务器未连接' : '服务器状态异常') }}
+        </el-tag>
+        <el-tag v-if="serverError" type="danger" size="small" style="margin-left: 10px;">
+          {{ serverError }}
+        </el-tag>
+      </div>
     </div>
 
     <!-- 服务器控制 -->
@@ -206,7 +211,8 @@ export default {
   },
   data() {
     return {
-      serverStatus: 'unknown', // running, stopped, unknown
+      serverStatus: 'unknown', // running, stopped, unknown, offline
+      serverError: null, // 服务器连接错误信息
       serverStarting: false,
       clientStarting: false,
       trainingStarting: false,
@@ -243,9 +249,15 @@ export default {
     async checkServerStatus() {
       try {
         const status = await api.getServerStatus()
-        this.serverStatus = status.status === 'running' ? 'running' : 'stopped'
+        this.serverStatus = status.status === 'running' ? 'running' : (status.status === 'offline' ? 'offline' : 'stopped')
+        this.serverError = status.error || null
+        if (status.status === 'offline' || status.error) {
+          console.warn('服务器连接异常:', status.error || '无法连接到服务器')
+        }
       } catch (error) {
-        this.serverStatus = 'stopped'
+        this.serverStatus = 'offline'
+        this.serverError = error.message || '无法连接到服务器，请检查服务器是否运行在 http://localhost:8000'
+        console.error('检查服务器状态失败:', error)
       }
     },
     
@@ -327,12 +339,13 @@ export default {
       try {
         const result = await this.$store.dispatch('startTraining')
         if (result.success) {
-          this.$message.success('训练已启动')
+          this.$message.success('训练启动成功')
         } else {
           this.$message.error('启动训练失败: ' + (result.error || '未知错误'))
         }
       } catch (error) {
-        this.$message.error('启动训练失败: ' + error.message)
+        const errorMessage = error.response?.data?.detail || error.response?.data?.message || error.message
+        this.$message.error('启动训练失败: ' + errorMessage)
       } finally {
         this.trainingStarting = false
       }
@@ -426,6 +439,7 @@ export default {
   padding: vars.$double-spacing;
   max-width: 1200px;
   margin: 0 auto;
+  padding-bottom: vars.$double-spacing * 2;
 
   .top-nav {
     margin-bottom: vars.$base-spacing;
