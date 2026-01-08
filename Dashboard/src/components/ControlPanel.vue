@@ -176,7 +176,18 @@
 </template>
 
 <script>
-import { Server, Monitor, Setting, Document, VideoPlay, VideoStop, Refresh, List, Connection, ArrowLeft } from '@element-plus/icons-vue'
+import { 
+  Server, 
+  Monitor, 
+  Setting, 
+  Document, 
+  VideoPlay, 
+  VideoStop, 
+  Refresh, 
+  List, 
+  Link as ConnectionIcon, 
+  ArrowLeft 
+} from '@element-plus/icons-vue'
 import api from '../services/api'
 
 export default {
@@ -190,7 +201,7 @@ export default {
     VideoStop,
     Refresh,
     List,
-    Connection,
+    Connection: ConnectionIcon,
     ArrowLeft
   },
   data() {
