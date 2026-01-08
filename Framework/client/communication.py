@@ -349,10 +349,11 @@ class CommunicationModule:
         
         print(f"[CLIENT] 开始下载数据分片...")
         try:
+            # 使用更长的超时时间，并添加连接超时
             response = requests.get(
                 f"{self.server_url}/api/data/download-shard",
                 params={"client_id": self.client_id},
-                timeout=300,  # 5分钟超时（大型数据集可能需要较长时间）
+                timeout=(30, 600),  # (连接超时30秒, 读取超时600秒)
                 stream=True
             )
             
@@ -360,11 +361,31 @@ class CommunicationModule:
                 # 确保目录存在
                 os.makedirs(os.path.dirname(local_save_path), exist_ok=True)
                 
+                # 获取文件总大小（如果服务器提供了Content-Length）
+                total_size = int(response.headers.get('content-length', 0))
+                
                 # 流式保存文件（避免一次性把大文件读入内存）
+                downloaded = 0
+                chunk_size = 1024 * 1024  # 1MB chunks
+                last_progress_time = time.time()
+                
                 with open(local_save_path, 'wb') as f:
-                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                    for chunk in response.iter_content(chunk_size=chunk_size):
                         if chunk:
                             f.write(chunk)
+                            downloaded += len(chunk)
+                            
+                            # 每5秒或每10MB打印一次进度
+                            current_time = time.time()
+                            if total_size > 0:
+                                progress = (downloaded / total_size) * 100
+                                if current_time - last_progress_time >= 5 or downloaded % (10 * 1024 * 1024) == 0:
+                                    print(f"[CLIENT] 下载进度: {progress:.1f}% ({downloaded / (1024 * 1024):.2f} MB / {total_size / (1024 * 1024):.2f} MB)")
+                                    last_progress_time = current_time
+                            else:
+                                if current_time - last_progress_time >= 5:
+                                    print(f"[CLIENT] 已下载: {downloaded / (1024 * 1024):.2f} MB")
+                                    last_progress_time = current_time
                 
                 file_size_mb = os.path.getsize(local_save_path) / (1024 * 1024)
                 print(f"[CLIENT] ✓ 数据分片下载成功: {local_save_path} ({file_size_mb:.2f} MB)")
@@ -373,8 +394,16 @@ class CommunicationModule:
                 print(f"[CLIENT] ✗ 数据分片下载失败: {response.status_code} - {response.text}")
                 return False
                 
+        except requests.exceptions.Timeout as e:
+            print(f"[CLIENT] ✗ 下载超时: {e}")
+            return False
+        except requests.exceptions.ConnectionError as e:
+            print(f"[CLIENT] ✗ 连接错误: {e}")
+            return False
         except Exception as e:
             print(f"[CLIENT] ✗ 下载数据分片时发生错误: {e}")
+            import traceback
+            traceback.print_exc()
             return False
     
     def start_heartbeat(self, interval: int = 15):
