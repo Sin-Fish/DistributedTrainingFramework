@@ -87,12 +87,12 @@
 
 <script>
 import { mapState } from 'vuex'
-import { Monitor as ServerIcon, Monitor } from '@element-plus/icons-vue'
+import { Monitor } from '@element-plus/icons-vue'
 
 export default {
   name: 'ClientList',
   components: {
-    Server: ServerIcon,
+    Server: Monitor,  // 使用 Monitor 作为 Server 图标
     Monitor
   },
   props: {

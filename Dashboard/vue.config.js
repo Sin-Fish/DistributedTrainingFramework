@@ -43,6 +43,10 @@ module.exports = defineConfig({
           '^/api/model': '/api/model'
         }
       },
+      '/health': {
+        target: 'http://localhost:8000',
+        changeOrigin: true
+      },
       // 进程管理服务 API (端口 8001)
       '/api/process': {
         target: 'http://localhost:8001',

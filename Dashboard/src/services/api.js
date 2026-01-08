@@ -142,11 +142,15 @@ export default {
   async getClients() {
     try {
       const data = await trainingApi.get('/api/system/clients')
-      // 如果返回的是数组，直接使用；如果是对象，转换为数组
+      // 服务器返回格式: { clients_info: [...] } 或直接是数组
       let clientsArray = []
       if (Array.isArray(data)) {
         clientsArray = data
-      } else {
+      } else if (data && data.clients_info && Array.isArray(data.clients_info)) {
+        // 服务器返回 { clients_info: [...] } 格式
+        clientsArray = data.clients_info
+      } else if (data && typeof data === 'object') {
+        // 如果是对象字典格式（旧格式），转换为数组
         clientsArray = Object.keys(data).map(clientId => {
           const clientInfo = data[clientId]
           return {
