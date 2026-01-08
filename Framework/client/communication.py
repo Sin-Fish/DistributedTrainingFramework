@@ -215,27 +215,45 @@ class CommunicationModule:
         """提交模型更新到服务器（分布式训练只有一个模型）"""
         print("[CLIENT] 提交模型更新...")
         
-        # 获取模型状态 - 现在模型的get_state_dict方法已确保返回可序列化类型
-        state_dict = local_model.get_state_dict()
+        # 获取模型状态
+        # 注意：如果模型没有get_state_dict方法，使用默认的state_dict()
+        if hasattr(local_model, 'get_state_dict'):
+            state_dict = local_model.get_state_dict()
+        else:
+            # 使用默认的state_dict()，并立即转换为numpy以节省内存
+            raw_state_dict = local_model.state_dict()
+            state_dict = {}
+            for k, v in raw_state_dict.items():
+                # 立即转换为numpy，避免保留tensor引用
+                if isinstance(v, torch.Tensor):
+                    state_dict[k] = v.cpu().detach().numpy()
+                else:
+                    state_dict[k] = v
+            del raw_state_dict  # 立即删除原始tensor字典
         
-        payload = {
-            "client_id": self.client_id,
-            "model_state_dict": state_dict,
-            "data_size": data_size,
-            "metadata": {
-                "round": current_round,
-                "epochs": epochs,
-                "data_points": data_size,
-                "submitted_at": datetime.now().isoformat()
-            }
-        }
-        
+        # 立即清理模型状态字典，避免在内存中保留多个副本
+        # 直接在deep_clean中处理，然后删除原始state_dict
         print(f"[CLIENT] 正在提交模型更新，数据量: {data_size}")
         print(f"[CLIENT] 请求将发送到: {self.server_url}/api/model/update")
         
         try:
-            # 在发送请求前对整个payload进行深度清洗
-            cleaned_payload = self.deep_clean_for_json(payload)
+            # 直接清理state_dict，避免创建中间payload对象
+            cleaned_state_dict = self.deep_clean_for_json(state_dict)
+            # 删除原始state_dict以释放内存
+            del state_dict
+            
+            # 构建最终的payload（只包含清理后的数据）
+            cleaned_payload = {
+                "client_id": self.client_id,
+                "model_state_dict": cleaned_state_dict,
+                "data_size": data_size,
+                "metadata": {
+                    "round": current_round,
+                    "epochs": epochs,
+                    "data_points": data_size,
+                    "submitted_at": datetime.now().isoformat()
+                }
+            }
             
             # 在发送请求前输出信息
             print(f"[CLIENT] 正在发送POST请求到服务器...")
@@ -245,6 +263,10 @@ class CommunicationModule:
                 json=cleaned_payload,
                 timeout=60  # 增加超时时间
             )
+            
+            # 发送后立即删除cleaned_payload以释放内存
+            del cleaned_payload
+            del cleaned_state_dict
             
             print(f"[CLIENT] 服务器响应状态码: {response.status_code}")
             print(f"[CLIENT] 服务器响应内容: {response.text}")

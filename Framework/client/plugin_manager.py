@@ -91,14 +91,21 @@ class LocalTensorPackDataset(Dataset):
         return t
 
     def __getitem__(self, idx):
+        # 直接从numpy数组切片，避免复制（numpy的fancy indexing会创建视图）
         img = self.images[idx]
         x = self._to_chw_float(img)
 
-        # resize to config image_size
+        # resize to config image_size（只在需要时resize）
         if x.shape[-1] != self.image_size or x.shape[-2] != self.image_size:
-            x = F.interpolate(x.unsqueeze(0), size=(self.image_size, self.image_size), mode="bilinear", align_corners=False).squeeze(0)
+            x = F.interpolate(
+                x.unsqueeze(0), 
+                size=(self.image_size, self.image_size), 
+                mode="bilinear", 
+                align_corners=False
+            ).squeeze(0)
 
         # normalize to [-1, 1] like transforms.Normalize(0.5,0.5)
+        # 注意：不能使用in-place操作，因为会破坏计算图
         x = (x - 0.5) / 0.5
 
         if self.labels is None:
@@ -212,16 +219,25 @@ class ClientPluginManager:
         data_info = shard_data.get("data_info", {}) if isinstance(shard_data, dict) else {}
 
         if shard_format == "tensor_pack_v1":
+            # 提取数据并立即删除shard_data以释放内存
             images = shard_data.get("images")
             labels = shard_data.get("labels")
             if images is None:
                 raise ValueError("tensor_pack_v1 分片缺少 images")
+            
+            # 确保images和labels是numpy数组的引用，而不是复制
+            # 然后删除shard_data字典以释放内存
+            del shard_data
+            
             local_dataset = LocalTensorPackDataset(images=images, labels=labels, config=config, data_info=data_info)
             print(f"[PLUGIN_MANAGER] 分片格式: tensor_pack_v1 (images shape={getattr(images, 'shape', None)})")
             sample_count = int(getattr(images, "shape", [0])[0] or 0)
         else:
             # 兼容旧格式：逐样本 list
             data_items = shard_data["data"]
+            # 删除shard_data以释放内存
+            del shard_data
+            
             local_dataset = LocalShardDataset(data_items)
             print(f"[PLUGIN_MANAGER] 分片格式: sample_list_v1 (items={len(data_items)})")
             sample_count = len(data_items)
@@ -239,10 +255,20 @@ class ClientPluginManager:
             local_dataset,
             batch_size=batch_size,
             shuffle=True,
-            num_workers=num_workers
+            num_workers=num_workers,
+            pin_memory=False,  # 禁用pin_memory以节省内存（Windows上通常不需要）
+            persistent_workers=False  # 禁用持久化worker以节省内存
         )
         
         print(f"[PLUGIN_MANAGER] ✓ 已从本地分片文件创建数据加载器: {sample_count} 个样本")
+        
+        # 估算数据内存占用（用于调试）
+        if shard_format == "tensor_pack_v1":
+            # uint8数组的内存占用
+            images_mb = images.nbytes / (1024 * 1024)
+            labels_mb = labels.nbytes / (1024 * 1024) if labels is not None else 0
+            print(f"[PLUGIN_MANAGER]   数据内存: {images_mb:.2f} MB (images) + {labels_mb:.2f} MB (labels) = {images_mb + labels_mb:.2f} MB")
+        
         return self.dataloader
     
     def get_data_info(self) -> Dict[str, Any]:

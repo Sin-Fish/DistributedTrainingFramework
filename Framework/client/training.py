@@ -159,6 +159,14 @@ class TrainingModule:
         scheduler = self.strategy_instance.create_scheduler(self.optimizer, strategy_config)
         self.scheduler = scheduler
         
+        # 打印内存使用信息（用于调试）
+        if self.device.type == "cuda":
+            import torch
+            torch.cuda.empty_cache()  # 清理GPU缓存
+            allocated = torch.cuda.memory_allocated(self.device.index or 0) / 1024**3
+            reserved = torch.cuda.memory_reserved(self.device.index or 0) / 1024**3
+            print(f"[CLIENT]   - GPU内存: {allocated:.2f} GB 已分配, {reserved:.2f} GB 已保留")
+        
         # 如果设备还未初始化，在这里初始化（优先从配置读取）
         if self.device is None:
             device_name = strategy_config.get("device", None)
@@ -252,10 +260,16 @@ class TrainingModule:
             
             # 更新进度条显示
             current_avg_loss = total_loss / batch_count
-            pbar.set_postfix({
+            postfix = {
                 'loss': f'{current_avg_loss:.6f}',
                 'batch': f'{batch_idx+1}/{num_batches}'
-            })
+            }
+            
+            # 定期清理GPU缓存（每10个batch）以减少内存占用
+            if self.device.type == "cuda" and batch_idx % 10 == 0:
+                torch.cuda.empty_cache()
+            
+            pbar.set_postfix(postfix)
         
         pbar.close()
         avg_loss = total_loss / batch_count if batch_count > 0 else 0.0
