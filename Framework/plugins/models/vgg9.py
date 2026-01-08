@@ -111,14 +111,44 @@ class VGG9ModelPlugin(IModel):
     
     def load_from_state_dict(self, model: nn.Module, state_dict: Dict[str, Any]) -> nn.Module:
         """从状态字典加载模型"""
+        import torch
+        import numpy as np
+        
+        # 将状态字典中的列表/数组转换为tensor
+        processed_dict = {}
+        for k, v in state_dict.items():
+            if isinstance(v, (list, tuple)):
+                # 列表或元组，转换为tensor
+                processed_dict[k] = torch.tensor(v)
+            elif isinstance(v, np.ndarray):
+                # numpy数组，转换为tensor
+                processed_dict[k] = torch.from_numpy(v)
+            elif isinstance(v, torch.Tensor):
+                # 已经是tensor
+                processed_dict[k] = v
+            else:
+                # 其他类型，尝试转换
+                try:
+                    processed_dict[k] = torch.tensor(v)
+                except:
+                    processed_dict[k] = v
+        
+        # VGG9 的 load_state_dict 方法不支持 strict 参数，直接调用
         try:
-            model.load_state_dict(state_dict, strict=False)
+            model.load_state_dict(processed_dict)
         except Exception as e:
             print(f"[VGG9] 警告: 加载状态字典时出现不匹配: {e}")
             # 尝试部分加载
             model_dict = model.state_dict()
-            pretrained_dict = {k: v for k, v in state_dict.items() 
-                             if k in model_dict and model_dict[k].shape == v.shape}
+            pretrained_dict = {}
+            for k, v in processed_dict.items():
+                if k in model_dict:
+                    # 确保 v 是 tensor
+                    if not isinstance(v, torch.Tensor):
+                        v = torch.tensor(v)
+                    # 比较形状
+                    if model_dict[k].shape == v.shape:
+                        pretrained_dict[k] = v
             model_dict.update(pretrained_dict)
             model.load_state_dict(model_dict)
         return model

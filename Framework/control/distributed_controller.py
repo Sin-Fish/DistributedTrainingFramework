@@ -372,7 +372,11 @@ class DistributedTrainingController:
                 if training_info:
                     print(f"  模型类型: {training_info.get('model_type', 'unknown')}")
                     clients = training_info.get('clients', [])
-                    print(f"  客户端列表: {', '.join(clients[:5])}{'...' if len(clients) > 5 else ''}")
+                    if clients:
+                        client_display = ', '.join(clients[:3])  # 只显示前3个
+                        if len(clients) > 3:
+                            client_display += f" ... (共{len(clients)}个)"
+                        print(f"  客户端列表: {client_display}")
                     
                     # 显示数据分片摘要（不打印完整的indices）
                     data_shards = training_info.get('data_shards', {})
@@ -382,8 +386,8 @@ class DistributedTrainingController:
                             size = shard_info.get('size', 0)
                             indices = shard_info.get('indices', [])
                             if indices:
-                                start_idx = indices[0]
-                                end_idx = indices[-1]
+                                start_idx = indices[0] if isinstance(indices, list) and len(indices) > 0 else 0
+                                end_idx = indices[-1] if isinstance(indices, list) and len(indices) > 0 else 0
                                 print(f"    - {client_id}: {size} 个样本 (索引 {start_idx}-{end_idx})")
                         if len(data_shards) > 3:
                             print(f"    ... 还有 {len(data_shards) - 3} 个客户端的数据分片")

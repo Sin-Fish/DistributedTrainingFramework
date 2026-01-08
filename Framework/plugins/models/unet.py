@@ -145,5 +145,27 @@ class UNetModelPlugin(IModel):
     
     def load_from_state_dict(self, model: nn.Module, state_dict: Dict[str, Any]) -> nn.Module:
         """从状态字典加载模型"""
-        model.load_state_dict(state_dict)
+        import torch
+        import numpy as np
+        
+        # 将状态字典中的列表/数组转换为tensor
+        processed_dict = {}
+        for k, v in state_dict.items():
+            if isinstance(v, (list, tuple)):
+                # 列表或元组，转换为tensor
+                processed_dict[k] = torch.tensor(v)
+            elif isinstance(v, np.ndarray):
+                # numpy数组，转换为tensor
+                processed_dict[k] = torch.from_numpy(v)
+            elif isinstance(v, torch.Tensor):
+                # 已经是tensor
+                processed_dict[k] = v
+            else:
+                # 其他类型，尝试转换
+                try:
+                    processed_dict[k] = torch.tensor(v)
+                except:
+                    processed_dict[k] = v
+        
+        model.load_state_dict(processed_dict)
         return model
