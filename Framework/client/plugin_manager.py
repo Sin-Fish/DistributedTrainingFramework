@@ -4,8 +4,9 @@
 """
 import torch
 import torch.nn as nn
+import numpy as np
 from typing import Dict, Any, Optional, List
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 
 import sys
 import os
@@ -26,6 +27,33 @@ except ImportError:
     from common.plugin_loader import get_plugin_loader
     from common.registry import PluginRegistry
     from common.config_loader import ConfigLoader
+
+
+class LocalShardDataset(Dataset):
+    """
+    本地数据分片数据集
+    用于从服务器下载的数据分片文件加载数据
+    """
+    def __init__(self, data_items):
+        self.data_items = data_items
+    
+    def __len__(self):
+        return len(self.data_items)
+    
+    def __getitem__(self, idx):
+        item = self.data_items[idx]
+        if isinstance(item, tuple):
+            image, label = item
+            # 转换为tensor
+            if isinstance(image, np.ndarray):
+                image = torch.from_numpy(image).float()
+            if isinstance(label, np.ndarray):
+                label = torch.from_numpy(label).long() if label.dtype == np.int64 else label.item()
+            return image, label
+        else:
+            if isinstance(item, np.ndarray):
+                return torch.from_numpy(item).float()
+            return item
 
 
 class ClientPluginManager:
@@ -122,9 +150,7 @@ class ClientPluginManager:
             数据加载器
         """
         import pickle
-        import torch
-        import numpy as np
-        from torch.utils.data import Dataset, DataLoader
+        import platform
         
         # 加载分片文件
         print(f"[PLUGIN_MANAGER] 从本地分片文件加载数据: {shard_path}")
@@ -134,35 +160,17 @@ class ClientPluginManager:
         data_items = shard_data["data"]
         data_info = shard_data.get("data_info", {})
         
-        # 创建本地数据集类
-        class LocalShardDataset(Dataset):
-            def __init__(self, data_items):
-                self.data_items = data_items
-            
-            def __len__(self):
-                return len(self.data_items)
-            
-            def __getitem__(self, idx):
-                item = self.data_items[idx]
-                if isinstance(item, tuple):
-                    image, label = item
-                    # 转换为tensor
-                    if isinstance(image, np.ndarray):
-                        image = torch.from_numpy(image).float()
-                    if isinstance(label, np.ndarray):
-                        label = torch.from_numpy(label).long() if label.dtype == np.int64 else label.item()
-                    return image, label
-                else:
-                    if isinstance(item, np.ndarray):
-                        return torch.from_numpy(item).float()
-                    return item
-        
-        # 创建数据集
+        # 创建数据集（使用模块级别的 LocalShardDataset 类）
         local_dataset = LocalShardDataset(data_items)
         
         # 创建数据加载器
         batch_size = config.get("batch_size", 256)
         num_workers = config.get("num_workers", 4)
+        
+        # Windows 上使用多进程 DataLoader 可能有问题，设置 num_workers=0
+        if platform.system() == "Windows":
+            num_workers = 0
+            print(f"[PLUGIN_MANAGER] Windows系统，使用单进程数据加载 (num_workers=0)")
         
         self.dataloader = DataLoader(
             local_dataset,

@@ -116,3 +116,6 @@ test_data/
 .cursor/
 
 node_modules/
+
+data_shards/
+local_data_shards/
