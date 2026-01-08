@@ -56,6 +56,7 @@ class TrainingModule:
         # 训练状态
         self.is_training = False
         self.current_round = 0
+        self.epochs_per_round = 3  # 默认值
         self.local_model: Optional[nn.Module] = None
         self.optimizer: Optional[optim.Optimizer] = None
         self.scheduler = None
@@ -283,6 +284,9 @@ class TrainingModule:
         if epochs_per_round is None:
             training_config = ConfigLoader.get_training_config(self.config)
             epochs_per_round = training_config.get("config", {}).get("epochs_per_round", 3)
+        
+        # 保存epochs_per_round以便后续使用
+        self.epochs_per_round = epochs_per_round
         
         self.current_round += 1
         print(f"\n[CLIENT] 开始训练轮次 {self.current_round}，共 {epochs_per_round} 个epoch")
