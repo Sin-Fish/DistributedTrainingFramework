@@ -3,4 +3,9 @@
 try:
     from . import unet
 except ImportError as e:
-    print(f"[PLUGINS MODELS] 警告: 导入模型插件时出错: {e}")
+    print(f"[PLUGINS MODELS] 警告: 导入 unet 插件时出错: {e}")
+
+try:
+    from . import simple_unet
+except ImportError as e:
+    print(f"[PLUGINS MODELS] 警告: 导入 simple_unet 插件时出错: {e}")

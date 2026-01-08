@@ -2,7 +2,7 @@
 
 # 模型配置
 model:
-  type: "unet"  # 插件名称
+  type: "simple_unet"  # 插件名称
   config:
     in_ch: 1      # 输入通道数（MNIST为1，CIFAR10为3）
     out_ch: 1     # 输出通道数
