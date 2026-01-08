@@ -291,6 +291,13 @@ class DistributedTrainingController:
             "--network", self.network_name,
         ]
         
+        # 如果宿主机有GPU，添加GPU支持
+        if self._gpu_available():
+            cmd.extend(["--gpus", "all"])
+            print("✓ 检测到GPU，已启用GPU支持")
+        else:
+            print("⚠ 未检测到GPU，将使用CPU训练")
+        
         # 挂载必要的目录（从 docker-compose.yml 参考）
         cmd.extend(["-v", f"{self.project_root}/Framework:/app/Framework"])
         cmd.extend(["-v", f"{self.project_root}/local_data_shards:/app/local_data_shards"])
@@ -349,18 +356,50 @@ class DistributedTrainingController:
         try:
             response = requests.get(
                 f"{self.server_url}/api/training/start",
-                timeout=120
+                timeout=300  # 增加到5分钟，因为可能需要提取数据分片
             )
             
             if response.status_code == 200:
                 result = response.json()
                 print("✓ 训练启动成功！")
-                print(json.dumps(result, indent=2, ensure_ascii=False))
+                
+                # 优化输出，不打印完整的JSON（特别是indices数组）
+                print(f"  状态: {result.get('status', 'unknown')}")
+                print(f"  参与客户端数量: {result.get('client_count', 0)}")
+                
+                # 如果有训练信息，只显示摘要
+                training_info = result.get('training_info', {})
+                if training_info:
+                    print(f"  模型类型: {training_info.get('model_type', 'unknown')}")
+                    clients = training_info.get('clients', [])
+                    print(f"  客户端列表: {', '.join(clients[:5])}{'...' if len(clients) > 5 else ''}")
+                    
+                    # 显示数据分片摘要（不打印完整的indices）
+                    data_shards = training_info.get('data_shards', {})
+                    if data_shards:
+                        print(f"  数据分片数量: {len(data_shards)}")
+                        for client_id, shard_info in list(data_shards.items())[:3]:  # 只显示前3个
+                            size = shard_info.get('size', 0)
+                            indices = shard_info.get('indices', [])
+                            if indices:
+                                start_idx = indices[0]
+                                end_idx = indices[-1]
+                                print(f"    - {client_id}: {size} 个样本 (索引 {start_idx}-{end_idx})")
+                        if len(data_shards) > 3:
+                            print(f"    ... 还有 {len(data_shards) - 3} 个客户端的数据分片")
+                
+                print("\n提示: 训练已在后台启动，客户端正在处理数据分片并开始训练")
+                print("      使用选项 8 或 9 查看服务器或客户端日志以监控训练进度")
             else:
                 print(f"❌ 训练启动失败: {response.status_code}")
-                print(response.text)
+                try:
+                    error_data = response.json()
+                    print(f"  错误详情: {error_data.get('detail', response.text)}")
+                except:
+                    print(f"  错误详情: {response.text}")
         except requests.Timeout:
-            print("❌ 请求超时")
+            print("❌ 请求超时（服务器可能需要较长时间提取数据分片）")
+            print("   提示: 可以查看服务器日志确认训练是否已启动")
         except requests.RequestException as e:
             print(f"❌ 请求失败: {e}")
     
