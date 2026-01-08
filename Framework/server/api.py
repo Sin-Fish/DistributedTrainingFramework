@@ -37,7 +37,46 @@ class DistributedServerAPI:
                 "service": "分布式训练服务器",
                 "status": "运行中",
                 "client_count": len(self.core.client_registry),
-                "training_queue_size": len(self.core.training_queue)
+                "training_queue_size": len(self.core.training_queue),
+                "model_updates_count": len(self.core.model_updates)
+            }
+        
+        @self.app.get("/api/system/status")
+        async def get_system_status():
+            """获取系统详细状态"""
+            # 计算聚合后的指标（如果有模型更新）
+            aggregated_loss = 0.0
+            aggregated_accuracy = 0.0
+            current_round = 0
+            
+            if self.core.model_updates:
+                # 从最新的模型更新中获取指标
+                total_loss = 0.0
+                total_accuracy = 0.0
+                total_weight = 0
+                for update in self.core.model_updates:
+                    metadata = update.get("metadata", {})
+                    loss = metadata.get("loss", 0)
+                    accuracy = metadata.get("accuracy", 0)
+                    data_size = update.get("data_size", 0)
+                    if data_size > 0:
+                        total_loss += loss * data_size
+                        total_accuracy += accuracy * data_size
+                        total_weight += data_size
+                        current_round = max(current_round, metadata.get("round", 0))
+                
+                if total_weight > 0:
+                    aggregated_loss = total_loss / total_weight
+                    aggregated_accuracy = total_accuracy / total_weight
+            
+            return {
+                "status": "running",
+                "client_count": len(self.core.client_registry),
+                "training_queue_size": len(self.core.training_queue),
+                "model_updates_count": len(self.core.model_updates),
+                "aggregated_loss": aggregated_loss,
+                "aggregated_accuracy": aggregated_accuracy,
+                "current_round": current_round
             }
         
         @self.app.post("/api/client/register")

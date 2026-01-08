@@ -9,10 +9,8 @@ module.exports = defineConfig({
     proxy: {
       '/api': {
         target: 'http://localhost:8000',
-        changeOrigin: true,
-        pathRewrite: {
-          '^/api': ''
-        }
+        changeOrigin: true
+        // 不重写路径，保留 /api 前缀
       }
     }
   },

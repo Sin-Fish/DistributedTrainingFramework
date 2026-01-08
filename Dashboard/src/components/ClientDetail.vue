@@ -25,15 +25,27 @@
       <el-card class="client-card" shadow="never">
         <div class="client-header">
           <div class="actions">
-            <el-button type="primary">
+            <!-- 服务器操作：开始训练 -->
+            <el-button 
+              v-if="clientId === 'server'"
+              type="primary" 
+              :loading="isStartingTraining"
+              @click="handleStartTraining">
               <el-icon><VideoPlay /></el-icon>
               开始训练
             </el-button>
-            <el-button>
+            <!-- 客户端操作：暂停/停止（暂时不实现） -->
+            <el-button 
+              v-if="clientId !== 'server'"
+              @click="handlePauseTraining"
+              :disabled="clientInfo?.status !== 'training'">
               <el-icon><VideoPause /></el-icon>
               暂停训练
             </el-button>
-            <el-button>
+            <el-button 
+              v-if="clientId !== 'server'"
+              @click="handleStopTraining"
+              :disabled="clientInfo?.status === 'offline'">
               <el-icon><VideoStop /></el-icon>
               停止训练
             </el-button>
@@ -83,7 +95,7 @@
         <el-col :span="12">
           <div class="info-item">
             <div class="label">最后更新</div>
-            <div class="value">{{ new Date().toLocaleString() }}</div>
+            <div class="value">{{ clientInfo?.lastSeen ? new Date(clientInfo.lastSeen).toLocaleString() : '-' }}</div>
           </div>
         </el-col>
       </el-row>
@@ -96,12 +108,10 @@
       </div>
       <div class="chart-container">
         <div class="chart-placeholder">
-          <p>训练损失图表</p>
-          <div class="placeholder-content">ECharts 图表将在这里显示</div>
+          <div id="loss-chart" style="width: 100%; height: 300px;"></div>
         </div>
         <div class="chart-placeholder">
-          <p>准确率图表</p>
-          <div class="placeholder-content">ECharts 图表将在这里显示</div>
+          <div id="accuracy-chart" style="width: 100%; height: 300px;"></div>
         </div>
       </div>
     </el-card>
@@ -136,6 +146,8 @@
 <script>
 import { mapState } from 'vuex'
 import { InfoFilled, VideoPlay, VideoPause, VideoStop } from '@element-plus/icons-vue'
+import * as echarts from 'echarts'
+import api from '../services/api'
 
 export default {
   name: 'ClientDetail',
@@ -153,18 +165,10 @@ export default {
   },
   data() {
     return {
-      trainingHistory: [
-        { epoch: 1, loss: 0.8, accuracy: 0.45, timestamp: '2023-01-01 10:00:00' },
-        { epoch: 2, loss: 0.65, accuracy: 0.58, timestamp: '2023-01-01 10:05:00' },
-        { epoch: 3, loss: 0.52, accuracy: 0.67, timestamp: '2023-01-01 10:10:00' },
-        { epoch: 4, loss: 0.42, accuracy: 0.75, timestamp: '2023-01-01 10:15:00' },
-        { epoch: 5, loss: 0.35, accuracy: 0.82, timestamp: '2023-01-01 10:20:00' },
-        { epoch: 6, loss: 0.29, accuracy: 0.86, timestamp: '2023-01-01 10:25:00' },
-        { epoch: 7, loss: 0.26, accuracy: 0.89, timestamp: '2023-01-01 10:30:00' },
-        { epoch: 8, loss: 0.24, accuracy: 0.91, timestamp: '2023-01-01 10:35:00' },
-        { epoch: 9, loss: 0.22, accuracy: 0.92, timestamp: '2023-01-01 10:40:00' },
-        { epoch: 10, loss: 0.21, accuracy: 0.93, timestamp: '2023-01-01 10:45:00' }
-      ]
+      trainingHistory: [],
+      lossChart: null,
+      accuracyChart: null,
+      isStartingTraining: false
     }
   },
   computed: {
@@ -177,6 +181,37 @@ export default {
         return this.serverStatus;
       }
       return this.clients.find(client => client.id === this.clientId);
+    }
+  },
+  watch: {
+    clientId() {
+      // 当选择的客户端改变时，重新初始化图表
+      this.$nextTick(() => {
+        this.initCharts()
+      })
+    },
+    clientInfo: {
+      handler(newVal) {
+        if (newVal) {
+          // 更新训练历史
+          this.updateTrainingHistory(newVal)
+          // 更新图表
+          this.updateCharts()
+        }
+      },
+      deep: true
+    }
+  },
+  mounted() {
+    this.initCharts()
+  },
+  beforeUnmount() {
+    // 销毁图表实例
+    if (this.lossChart) {
+      this.lossChart.dispose()
+    }
+    if (this.accuracyChart) {
+      this.accuracyChart.dispose()
     }
   },
   methods: {
@@ -210,6 +245,200 @@ export default {
         default:
           return status;
       }
+    },
+    // 初始化图表
+    initCharts() {
+      this.$nextTick(() => {
+        // 初始化Loss图表
+        const lossContainer = document.getElementById('loss-chart')
+        if (lossContainer && !this.lossChart) {
+          this.lossChart = echarts.init(lossContainer)
+        }
+        
+        // 初始化Accuracy图表
+        const accuracyContainer = document.getElementById('accuracy-chart')
+        if (accuracyContainer && !this.accuracyChart) {
+          this.accuracyChart = echarts.init(accuracyContainer)
+        }
+        
+        this.updateCharts()
+      })
+    },
+    // 更新图表
+    updateCharts() {
+      if (!this.clientInfo || this.trainingHistory.length === 0) {
+        // 如果没有数据，显示空图表
+        if (this.lossChart) {
+          this.lossChart.setOption({
+            title: {
+              text: '训练损失',
+              left: 'center',
+              textStyle: { fontSize: 14 }
+            },
+            xAxis: { type: 'category', data: [] },
+            yAxis: { type: 'value', name: 'Loss' },
+            series: [{ data: [], type: 'line' }]
+          })
+        }
+        if (this.accuracyChart) {
+          this.accuracyChart.setOption({
+            title: {
+              text: '准确率',
+              left: 'center',
+              textStyle: { fontSize: 14 }
+            },
+            xAxis: { type: 'category', data: [] },
+            yAxis: { type: 'value', name: 'Accuracy (%)', max: 100 },
+            series: [{ data: [], type: 'line' }]
+          })
+        }
+        return
+      }
+      
+      const epochs = this.trainingHistory.map(h => h.epoch)
+      const losses = this.trainingHistory.map(h => h.loss)
+      const accuracies = this.trainingHistory.map(h => h.accuracy * 100)
+      
+      // 更新Loss图表
+      if (this.lossChart) {
+        this.lossChart.setOption({
+          title: {
+            text: '训练损失',
+            left: 'center',
+            textStyle: { fontSize: 14 }
+          },
+          tooltip: {
+            trigger: 'axis'
+          },
+          xAxis: {
+            type: 'category',
+            data: epochs,
+            name: 'Epoch'
+          },
+          yAxis: {
+            type: 'value',
+            name: 'Loss'
+          },
+          series: [{
+            data: losses,
+            type: 'line',
+            smooth: true,
+            itemStyle: { color: '#409EFF' },
+            areaStyle: {
+              color: {
+                type: 'linear',
+                x: 0,
+                y: 0,
+                x2: 0,
+                y2: 1,
+                colorStops: [{
+                  offset: 0, color: 'rgba(64, 158, 255, 0.3)'
+                }, {
+                  offset: 1, color: 'rgba(64, 158, 255, 0.1)'
+                }]
+              }
+            }
+          }]
+        })
+      }
+      
+      // 更新Accuracy图表
+      if (this.accuracyChart) {
+        this.accuracyChart.setOption({
+          title: {
+            text: '准确率',
+            left: 'center',
+            textStyle: { fontSize: 14 }
+          },
+          tooltip: {
+            trigger: 'axis',
+            formatter: '{b}: {c}%'
+          },
+          xAxis: {
+            type: 'category',
+            data: epochs,
+            name: 'Epoch'
+          },
+          yAxis: {
+            type: 'value',
+            name: 'Accuracy (%)',
+            max: 100
+          },
+          series: [{
+            data: accuracies,
+            type: 'line',
+            smooth: true,
+            itemStyle: { color: '#67C23A' },
+            areaStyle: {
+              color: {
+                type: 'linear',
+                x: 0,
+                y: 0,
+                x2: 0,
+                y2: 1,
+                colorStops: [{
+                  offset: 0, color: 'rgba(103, 194, 58, 0.3)'
+                }, {
+                  offset: 1, color: 'rgba(103, 194, 58, 0.1)'
+                }]
+              }
+            }
+          }]
+        })
+      }
+    },
+    // 更新训练历史
+    updateTrainingHistory(clientInfo) {
+      // 如果有新的训练数据，添加到历史记录
+      if (clientInfo.epoch && clientInfo.loss !== undefined) {
+        const existingIndex = this.trainingHistory.findIndex(h => h.epoch === clientInfo.epoch)
+        const historyItem = {
+          epoch: clientInfo.epoch,
+          loss: clientInfo.loss,
+          accuracy: clientInfo.accuracy || 0,
+          timestamp: new Date().toLocaleString()
+        }
+        
+        if (existingIndex !== -1) {
+          this.trainingHistory[existingIndex] = historyItem
+        } else {
+          this.trainingHistory.push(historyItem)
+        }
+        
+        // 只保留最近50条记录
+        if (this.trainingHistory.length > 50) {
+          this.trainingHistory.shift()
+        }
+        
+        // 按epoch排序
+        this.trainingHistory.sort((a, b) => a.epoch - b.epoch)
+      }
+    },
+    // 开始训练
+    async handleStartTraining() {
+      if (this.isStartingTraining) return
+      
+      this.isStartingTraining = true
+      try {
+        const result = await this.$store.dispatch('startTraining')
+        if (result.success) {
+          this.$message.success('训练已启动')
+        } else {
+          this.$message.error('启动训练失败: ' + (result.error || '未知错误'))
+        }
+      } catch (error) {
+        this.$message.error('启动训练失败: ' + error.message)
+      } finally {
+        this.isStartingTraining = false
+      }
+    },
+    // 暂停训练（暂时不实现，需要后端支持）
+    handlePauseTraining() {
+      this.$message.info('暂停功能待实现')
+    },
+    // 停止训练（暂时不实现，需要后端支持）
+    handleStopTraining() {
+      this.$message.info('停止功能待实现')
     }
   }
 }
@@ -331,16 +560,9 @@ export default {
           color: #606266;
         }
 
-        .placeholder-content {
-          height: 300px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          background-color: white;
-          border: 2px dashed #dcdfe6;
-          border-radius: vars.$border-radius-base;
-          color: #909399;
-          font-size: 14px;
+        #loss-chart,
+        #accuracy-chart {
+          min-height: 300px;
         }
       }
     }

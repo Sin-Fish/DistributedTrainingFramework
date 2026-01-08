@@ -1,0 +1,56 @@
+version: '3.8'
+
+services:
+  distributed-training-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    container_name: distributed-training-server
+    ports:
+      - "${SERVER_PORT:-8000}:8000"
+    environment:
+      - SERVER_HOST=${SERVER_HOST:-0.0.0.0}
+      - SERVER_PORT=${SERVER_PORT:-8000}
+      - CONFIG_PATH=${CONFIG_PATH:-/app/Framework/config/config.yaml}
+    volumes:
+      - ./Framework:/app/Framework
+      - ./data_shards:/app/data_shards
+      - ./Framework/aggregated_models:/app/Framework/aggregated_models
+    networks:
+      - distributed-training-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/system/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  distributed-training-client:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    image: distributed-training-client:latest
+    container_name: distributed-training-client-template
+    environment:
+      - SERVER_URL=${SERVER_URL:-http://distributed-training-server:8000}
+      - CLIENT_ID=${CLIENT_ID:-}
+      - DATA_PATH=${DATA_PATH:-}
+      - CONFIG_PATH=${CONFIG_PATH:-/app/Framework/config/config.yaml}
+      - PRIVACY_LEVEL=${PRIVACY_LEVEL:-medium}
+    volumes:
+      - ./Framework:/app/Framework
+      - ./data:/app/data
+      - ./local_data_shards:/app/local_data_shards
+    networks:
+      - distributed-training-net
+    depends_on:
+      - distributed-training-server
+    # 注意：这个服务不会自动启动，需要通过 docker run 手动创建实例
+    profiles:
+      - manual
+
+networks:
+  distributed-training-net:
+    driver: bridge
+    name: distributed-training-net

@@ -414,6 +414,20 @@ class DistributedServerCore:
         if client_id not in self.client_registry:
             raise HTTPException(status_code=404, detail="客户端未注册")
         
+        # 从metadata中提取训练指标并更新到客户端注册信息
+        metadata = update.metadata or {}
+        client_info = self.client_registry[client_id]
+        
+        # 更新客户端的训练指标
+        if "round" in metadata:
+            client_info["training_round"] = max(client_info.get("training_round", 0), metadata["round"])
+        if "epochs" in metadata:
+            client_info["epoch"] = metadata.get("epochs", client_info.get("epoch", 0))
+        if "loss" in metadata:
+            client_info["loss"] = metadata["loss"]
+        if "accuracy" in metadata:
+            client_info["accuracy"] = metadata["accuracy"]
+        
         # 保存模型更新（分布式训练中不再区分原型，只有一个模型）
         self.model_updates.append({
             "client_id": client_id,

@@ -102,7 +102,15 @@ export default {
     }
   },
   computed: {
-    ...mapState(['serverStatus', 'clients'])
+    ...mapState(['serverStatus', 'clients', 'isLoading'])
+  },
+  mounted() {
+    // 组件挂载时开始自动刷新
+    this.$store.dispatch('startAutoRefresh', 3000)
+  },
+  beforeUnmount() {
+    // 组件卸载时停止自动刷新
+    this.$store.dispatch('stopAutoRefresh')
   },
   methods: {
     getStatusType(status) {

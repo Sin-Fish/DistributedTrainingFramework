@@ -44,6 +44,10 @@ export default {
       selectedClientId: null
     }
   },
+  mounted() {
+    // 应用启动时初始化数据
+    this.$store.dispatch('refreshAll')
+  },
   methods: {
     handleSelectClient(clientId) {
       this.selectedClientId = clientId
