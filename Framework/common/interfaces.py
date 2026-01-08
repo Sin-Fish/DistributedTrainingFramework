@@ -51,7 +51,7 @@ class ITrainingStrategy(ABC):
     
     @abstractmethod
     def train_step(self, model: nn.Module, batch: Any, device, 
-                   config: Dict[str, Any]) -> Dict[str, float]:
+                   config: Dict[str, Any], optimizer: Optional[Any] = None) -> Dict[str, float]:
         """执行一个训练步骤"""
         pass
     

@@ -9,3 +9,8 @@ try:
     from . import simple_unet
 except ImportError as e:
     print(f"[PLUGINS MODELS] 警告: 导入 simple_unet 插件时出错: {e}")
+
+try:
+    from . import vgg9
+except ImportError as e:
+    print(f"[PLUGINS MODELS] 警告: 导入 vgg9 插件时出错: {e}")

@@ -3,4 +3,9 @@
 try:
     from . import diffusion
 except ImportError as e:
-    print(f"[PLUGINS STRATEGIES] 警告: 导入训练策略插件时出错: {e}")
+    print(f"[PLUGINS STRATEGIES] 警告: 导入 diffusion 训练策略插件时出错: {e}")
+
+try:
+    from . import classification
+except ImportError as e:
+    print(f"[PLUGINS STRATEGIES] 警告: 导入 classification 训练策略插件时出错: {e}")

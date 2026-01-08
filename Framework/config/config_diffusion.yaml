@@ -1,0 +1,41 @@
+# 分布式训练框架配置文件
+
+# 模型配置
+model:
+  type: "simple_unet"  # 插件名称
+  config:
+    in_ch: 1      # 输入通道数（MNIST为1，CIFAR10为3）
+    out_ch: 1     # 输出通道数
+    time_emb_dim: 128
+    base_dim: 128
+
+# 数据集配置
+dataset:
+  type: "mnist"  # 插件名称: mnist, cifar10, anime
+  config:
+    root: "./data"
+    batch_size: 256
+    image_size: 32
+    num_workers: 4
+
+# 训练策略配置
+training:
+  strategy: "diffusion"  # 插件名称
+  config:
+    device: "cuda"  # 训练设备: "cuda", "cuda:0", "cpu" (留空则自动检测)
+    timesteps: 1000
+    epochs_per_round: 3
+    learning_rate: 2e-4
+    optimizer: "AdamW"  # AdamW, Adam, SGD
+    scheduler: "adaptive"  # adaptive, cosine, step, none
+    loss_type: "mse_l1"  # mse, mse_l1, l1
+    l1_weight: 0.1
+    scheduler_factor: 0.5
+    scheduler_patience: 3
+    scheduler_cooldown: 3
+
+# 评估配置（可选）
+evaluation:
+  type: "fid"  # 可选
+  config:
+    compute_freq: 10  # 每10轮评估一次
